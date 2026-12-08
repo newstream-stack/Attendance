@@ -31,6 +31,7 @@ const AUTH_REQUEST_TIMEOUT_MS = 8_000
 let _accessToken: string | null = null
 let _sessionGen = 0
 let _pendingLogouts = 0
+let _pendingLogins = 0
 let _authTransitionChain: Promise<void> = Promise.resolve()
 let _refreshPromise: Promise<RefreshResponse> | null = null
 let _refreshGen = -1
@@ -45,22 +46,47 @@ export function bumpSessionGeneration() { _sessionGen += 1 }
 
 /**
  * Serialize login and logout transitions onto a single queue so they can never interleave.
- * Login captures generation before sending and only commits if no logout bumped generation meanwhile.
+ * - Captures generation at enqueue time and drops stale logins before sending if logout intervened.
+ * - Blocks new refreshes and aborts/drains all in-flight refreshes before sending login so a late
+ *   refresh Set-Cookie from a previous user can never overwrite the newly logged-in session cookie.
  */
 export function runExclusiveLogin<T>(
   performLogin: () => Promise<T>,
   commitLogin: (result: T) => void,
 ): Promise<T> {
-  const run = _authTransitionChain.then(async () => {
-    const genBefore = _sessionGen
-    const result = await performLogin()
-    if (genBefore !== _sessionGen || _pendingLogouts > 0) {
-      throw new Error('登入已被登出中斷')
-    }
-    bumpSessionGeneration()
-    commitLogin(result)
-    return result
-  })
+  const enqueueGen = _sessionGen
+  _pendingLogins += 1
+
+  const run = _authTransitionChain
+    .then(async () => {
+      if (enqueueGen !== _sessionGen || _pendingLogouts > 0) {
+        throw new Error('登入已被登出中斷')
+      }
+
+      // Abort and drain any previous in-flight refreshes before sending login
+      for (const controller of _inFlightRefreshControllers) {
+        controller.abort()
+      }
+      while (_inFlightRefreshes.size > 0) {
+        await Promise.allSettled([..._inFlightRefreshes])
+      }
+
+      if (enqueueGen !== _sessionGen || _pendingLogouts > 0) {
+        throw new Error('登入已被登出中斷')
+      }
+
+      const result = await performLogin()
+      if (enqueueGen !== _sessionGen || _pendingLogouts > 0) {
+        throw new Error('登入已被登出中斷')
+      }
+      bumpSessionGeneration()
+      commitLogin(result)
+      return result
+    })
+    .finally(() => {
+      _pendingLogins = Math.max(0, _pendingLogins - 1)
+    })
+
   _authTransitionChain = run.then(() => undefined, () => undefined)
   return run
 }
@@ -110,8 +136,8 @@ export function isAuthInvalidError(err: unknown): boolean {
  * Uses AbortController + timeout so hung network connections cannot stall logout/login.
  */
 export function refreshSessionToken(): Promise<RefreshResponse> {
-  if (_pendingLogouts > 0) {
-    return Promise.reject(new Error('Logout in progress'))
+  if (_pendingLogouts > 0 || _pendingLogins > 0) {
+    return Promise.reject(new Error('Auth transition in progress'))
   }
 
   const genAtStart = _sessionGen

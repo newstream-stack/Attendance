@@ -1,7 +1,8 @@
-import { useCallback } from 'react'
+import { createElement, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '@/store/authStore'
 import { useToast } from '@/hooks/use-toast'
+import { ToastAction, type ToastActionElement } from '@/components/ui/toast'
 import {
   apiClient,
   runExclusiveLogin,
@@ -54,7 +55,12 @@ export function useAuth() {
       toast({
         variant: 'destructive',
         title: '登出連線異常',
-        description: '本地已登出，但清除伺服器登入狀態逾時，請稍後再試或重新整理確認。',
+        description: '本地已登出，但清除伺服器登入狀態失敗，請點「重試登出」確保登出完成。',
+        action: createElement(
+          ToastAction,
+          { altText: '重試登出', onClick: () => { void logout() } },
+          '重試登出',
+        ) as unknown as ToastActionElement,
       })
     }
   }, [clearAuth, queryClient, toast])
