@@ -1,12 +1,10 @@
-import { useEffect, useCallback, useRef } from 'react'
-import axios from 'axios'
+import { useEffect, useCallback } from 'react'
 import { RouterProvider } from 'react-router-dom'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { router } from './router'
 import { Toaster } from '@/components/ui/toaster'
-import { useAuthStore, AuthUser } from '@/store/authStore'
-
-const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api/v1'
+import { useAuthStore } from '@/store/authStore'
+import { refreshSessionToken, getSessionGeneration, isAuthInvalidError } from '@/api/client'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -17,39 +15,40 @@ const queryClient = new QueryClient({
   },
 })
 
-// 用原生 axios（不走 interceptor）做 session 恢復，避免 401 redirect 循環
-// 同時監聽 visibilitychange / online 事件：先等 refresh 取得新 token 再 invalidateQueries，避免手機喚醒時併發 401
+// 共用 single-flight refreshSessionToken 做 session 恢復，避免與 401 interceptor 併發互撞
+// 同時監聽 visibilitychange / online 事件：先等 refresh 取得新 token 再 invalidateQueries
 function AppInitializer() {
   const { setAuth, clearAuth } = useAuthStore()
   const qc = useQueryClient()
-  const refreshingRef = useRef(false)
 
-  const tryRefresh = useCallback(async (): Promise<boolean> => {
-    if (refreshingRef.current) return false
-    refreshingRef.current = true
+  const tryRefresh = useCallback(async (isInitialBoot: boolean): Promise<boolean> => {
+    const genBefore = getSessionGeneration()
     try {
-      const { data } = await axios.post<{ accessToken: string; user: AuthUser }>(
-        `${BASE_URL}/auth/refresh`,
-        {},
-        { withCredentials: true },
-      )
+      const data = await refreshSessionToken()
+      if (genBefore !== getSessionGeneration()) return false
       setAuth(data.user, data.accessToken)
       return true
-    } catch {
-      clearAuth()
+    } catch (err) {
+      if (genBefore !== getSessionGeneration()) return false
+      // Only clear auth on genuine 401/403 or during initial unauthenticated boot;
+      // transient network / 429 / 5xx errors while already logged in should not log the user out.
+      if (isInitialBoot || isAuthInvalidError(err)) {
+        clearAuth()
+      }
       return false
-    } finally {
-      refreshingRef.current = false
     }
   }, [setAuth, clearAuth])
 
   useEffect(() => {
-    void tryRefresh()
+    // Always purge any legacy plaintext password from older builds on startup
+    localStorage.removeItem('remembered_password')
+
+    void tryRefresh(true)
 
     const refreshAndSync = async () => {
       // Only refresh on resume/reconnect when user already had an active session
       if (!useAuthStore.getState().user) return
-      const ok = await tryRefresh()
+      const ok = await tryRefresh(false)
       if (ok) {
         await qc.invalidateQueries()
       }

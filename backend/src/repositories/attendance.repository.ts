@@ -1,3 +1,4 @@
+import type { Knex } from 'knex';
 import { db } from '../config/database';
 import { AttendanceRecord } from '../types';
 import { deductLunchBreak } from '../utils/workingDays';
@@ -13,8 +14,12 @@ function calcNetDurationMins(clockInTs: Date | string, clockOutTs: Date | string
   return deductLunchBreak(toTaipeiMinutes(clockInTs), toTaipeiMinutes(clockOutTs));
 }
 
-export async function findTodayRecord(userId: string, workDate: string): Promise<AttendanceRecord | undefined> {
-  return db<AttendanceRecord>('attendance_records')
+export async function findTodayRecord(
+  userId: string,
+  workDate: string,
+  trx: Knex | Knex.Transaction = db,
+): Promise<AttendanceRecord | undefined> {
+  return trx<AttendanceRecord>('attendance_records')
     .where({ user_id: userId, work_date: workDate })
     .whereIn('status', ['active', 'completed'])
     .orderBy('clock_in', 'desc')
@@ -60,39 +65,49 @@ export async function listRecords(
     .orderBy('clock_in', 'desc');
 }
 
-export async function upsertClockIn(userId: string, workDate: string, clockInTime: string): Promise<AttendanceRecord> {
-  const existing = await findTodayRecord(userId, workDate);
+export async function upsertClockIn(
+  userId: string,
+  workDate: string,
+  clockInTime: string,
+  trx: Knex | Knex.Transaction = db,
+): Promise<AttendanceRecord> {
+  const existing = await findTodayRecord(userId, workDate, trx);
   if (existing) {
-    const updates: Record<string, unknown> = { clock_in: clockInTime as any, updated_at: db.fn.now() };
+    const updates: Record<string, unknown> = { clock_in: clockInTime as any, updated_at: trx.fn.now() };
     // Recalculate duration if clock_out already exists (with lunch break deducted)
     if (existing.clock_out) {
       updates.duration_mins = calcNetDurationMins(clockInTime, existing.clock_out);
       updates.status = 'completed';
     }
-    const [record] = await db<AttendanceRecord>('attendance_records')
+    const [record] = await trx<AttendanceRecord>('attendance_records')
       .where({ id: existing.id })
       .update(updates)
       .returning('*');
     return record;
   }
-  const [record] = await db<AttendanceRecord>('attendance_records')
+  const [record] = await trx<AttendanceRecord>('attendance_records')
     .insert({ user_id: userId, work_date: workDate, clock_in: clockInTime as any, status: 'active' })
     .returning('*');
   return record;
 }
 
-export async function updateClockOut(userId: string, workDate: string, clockOutTime: string): Promise<AttendanceRecord | undefined> {
-  const existing = await findTodayRecord(userId, workDate);
+export async function updateClockOut(
+  userId: string,
+  workDate: string,
+  clockOutTime: string,
+  trx: Knex | Knex.Transaction = db,
+): Promise<AttendanceRecord | undefined> {
+  const existing = await findTodayRecord(userId, workDate, trx);
   if (existing) {
     const durationMins = calcNetDurationMins(existing.clock_in, clockOutTime);
-    const [record] = await db<AttendanceRecord>('attendance_records')
+    const [record] = await trx<AttendanceRecord>('attendance_records')
       .where({ id: existing.id })
-      .update({ clock_out: clockOutTime as any, duration_mins: durationMins, status: 'completed', updated_at: db.fn.now() })
+      .update({ clock_out: clockOutTime as any, duration_mins: durationMins, status: 'completed', updated_at: trx.fn.now() })
       .returning('*');
     return record;
   }
   // No clock_in record — insert with only clock_out, duration_mins null
-  const [record] = await db<AttendanceRecord>('attendance_records')
+  const [record] = await trx<AttendanceRecord>('attendance_records')
     .insert({ user_id: userId, work_date: workDate, clock_in: clockOutTime as any, clock_out: clockOutTime as any, status: 'completed', duration_mins: null })
     .returning('*');
   return record;

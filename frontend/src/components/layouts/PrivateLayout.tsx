@@ -37,7 +37,7 @@ export default function PrivateLayout() {
       {/* Main content */}
       <div className="flex flex-1 flex-col overflow-hidden bg-slate-50/70">
         <TopBar onMenuClick={() => setSidebarOpen(true)} />
-        <main className="flex-1 overflow-y-auto px-3.5 py-4 pb-24 md:p-6 lg:p-8 lg:pb-8 min-w-0">
+        <main className="flex-1 overflow-y-auto px-3.5 pt-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:px-6 md:pt-6 lg:p-8 lg:pb-8 min-w-0">
           <div className="mx-auto max-w-7xl">
             <Outlet />
           </div>

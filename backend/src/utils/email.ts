@@ -22,13 +22,17 @@ async function sendEmail(payload: {
     console.warn(`[email] RESEND_API_KEY 未設定，略過寄信：${payload.subject} -> ${payload.to}`);
     return;
   }
-  await resend.emails.send({
+  const { error } = await resend.emails.send({
     from: env.SMTP_FROM,
     to: payload.to,
     ...(payload.cc && payload.cc.length > 0 ? { cc: payload.cc } : {}),
     subject: payload.subject,
     html: payload.html,
   });
+  if (error) {
+    console.error(`[email] Resend 發送失敗 (${payload.subject} -> ${payload.to}):`, error);
+    throw new Error(`Email delivery failed: ${error.message}`);
+  }
 }
 
 export async function sendWelcomeEmail(to: string, fullName: string, tempPassword: string): Promise<void> {

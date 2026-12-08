@@ -28,7 +28,7 @@ router.put(
   requireRole('admin'),
   validate({
     body: z.object({
-      deadline_working_days: z.number().int().min(1).optional(),
+      deadline_working_days: z.number().int().min(1).max(365).optional(),
       reason_required: z.boolean().optional(),
     }),
   }),
@@ -46,9 +46,9 @@ router.post(
   '/requests',
   validate({
     body: z.object({
-      work_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '格式須為 YYYY-MM-DD'),
+      work_date: z.string().date('請輸入有效的日曆日期（YYYY-MM-DD）'),
       punch_type: z.enum(['clock_in', 'clock_out']),
-      requested_time: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, '格式須為 HH:MM 或 HH:MM:SS'),
+      requested_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, '格式須為 HH:MM 或 HH:MM:SS'),
       reason: z.string().max(1000).nullable().optional(),
     }),
   }),

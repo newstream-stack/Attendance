@@ -247,16 +247,41 @@ router.delete('/requests/:id', async (req: Request, res: Response, next: NextFun
 
 // ─── Attachment ──────────────────────────────────────────────────────────────
 
-router.post('/requests/:id/attachment', upload.single('attachment'), async (req: Request, res: Response, next: NextFunction) => {
+// Run ownership check BEFORE Multer parses multipart body
+async function checkAttachmentOwnerMiddleware(req: Request, _res: Response, next: NextFunction) {
   try {
-    if (!req.file) return res.status(400).json({ error: '請上傳附件' });
-    // Verify ownership before writing file to disk to prevent orphan files
     await verifyLeaveAttachmentOwner(req.params.id, req.user!.id);
-    const filename = await saveAttachment(req.file);
-    await uploadLeaveAttachment(req.params.id, req.user!.id, filename);
-    res.json({ ok: true });
-  } catch (e) { next(e); }
-});
+    next();
+  } catch (e) {
+    next(e);
+  }
+}
+
+router.post(
+  '/requests/:id/attachment',
+  checkAttachmentOwnerMiddleware,
+  upload.single('attachment'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    let savedFilename: string | null = null;
+    try {
+      if (!req.file) return res.status(400).json({ error: '請上傳附件' });
+      savedFilename = await saveAttachment(req.file);
+      await uploadLeaveAttachment(req.params.id, req.user!.id, savedFilename);
+      res.json({ ok: true });
+    } catch (e) {
+      if (savedFilename) {
+        try {
+          const { resolveAttachmentPath } = await import('../middleware/upload');
+          const p = resolveAttachmentPath(savedFilename);
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      next(e);
+    }
+  },
+);
 
 router.get('/requests/:id/attachment', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -264,7 +289,7 @@ router.get('/requests/:id/attachment', async (req: Request, res: Response, next:
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: '附件不存在' });
     res.setHeader('Content-Type', mimeType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('Content-Disposition', mimeType === 'application/pdf' ? 'attachment' : 'inline');
     res.sendFile(filePath);
   } catch (e) { next(e); }
 });

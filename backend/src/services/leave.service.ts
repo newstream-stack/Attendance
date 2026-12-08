@@ -4,8 +4,8 @@ import { listLeaveTypes, findLeaveTypeById, createLeaveType, updateLeaveType } f
 import { getBalances, getAllBalances, getBalance, adjustBalance, listAllWithUsers, accumulateBalance, upsertAdjustedBalance, setAllocatedBalance, setStatutoryDaysOverride } from '../repositories/leaveBalance.repository';
 import {
   createLeaveRequest, findLeaveRequestById, listMyRequests,
-  listPendingForApprover, listPendingProxyRequests, updateRequestStatus, updateProxyStatus,
-  CreateLeaveRequestData, updateAttachmentPath, deleteLeaveRequestById,
+  listPendingForApprover, listPendingProxyRequests,
+  CreateLeaveRequestData,
 } from '../repositories/leaveRequest.repository';
 import { listUsers, findUserById, findUserByIdIncludeInactive, findFirstAdmin } from '../repositories/user.repository';
 import { calculateWorkingMinutes } from '../utils/workingDays';
@@ -16,8 +16,12 @@ import { sendProxyRequestEmail, sendProxyRejectionEmail, sendLeaveApprovalReques
 import { resolveAttachmentPath } from '../middleware/upload';
 import { getSettings } from '../repositories/systemSettings.repository';
 
+function getTaipeiDateStr(d: Date | string): string {
+  return new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
+}
+
 function getTaipeiYear(d: Date | string): number {
-  return Number(new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }).slice(0, 4));
+  return Number(getTaipeiDateStr(d).slice(0, 4));
 }
 
 // ─── Leave Types ─────────────────────────────────────────────────────────────
@@ -190,8 +194,13 @@ export async function submitLeaveRequest(data: {
   if (data.workProxyUserId && data.workProxyUserId === data.userId) {
     throw new AppError(400, '不能指定自己為代理人');
   }
-  if (data.halfDay && !data.halfDayPeriod) {
-    throw new AppError(400, '半天假請選擇上午或下午');
+  if (data.halfDay) {
+    if (!data.halfDayPeriod) {
+      throw new AppError(400, '半天假請選擇上午或下午');
+    }
+    if (getTaipeiDateStr(data.startTime) !== getTaipeiDateStr(data.endTime)) {
+      throw new AppError(400, '半天假起迄日期須為同一天');
+    }
   }
 
   const leaveType = await findLeaveTypeById(data.leaveTypeId);
@@ -368,8 +377,18 @@ export async function proxyApproveLeave(requestId: string, proxyId: string, comm
   const req = await findLeaveRequestById(requestId);
   if (!req) throw new AppError(404, '找不到請假申請');
   if (req.work_proxy_user_id !== proxyId) throw new AppError(403, '您不是此申請的代理人');
-  if (req.proxy_status !== 'pending') throw new AppError(400, '此申請已處理');
-  await updateProxyStatus(requestId, 'approved', comment ?? null);
+  if (req.status !== 'pending' || req.proxy_status !== 'pending') throw new AppError(400, '此申請已處理');
+
+  const [updated] = await db('leave_requests')
+    .where({ id: requestId, work_proxy_user_id: proxyId, status: 'pending', proxy_status: 'pending' })
+    .update({
+      proxy_status: 'approved',
+      proxy_comment: comment ?? null,
+      proxy_acted_at: db.fn.now(),
+      updated_at: db.fn.now(),
+    })
+    .returning('id');
+  if (!updated) throw new AppError(400, '此申請已處理');
 
   // Now that proxy has approved, notify manager/admin (+ CC) for approval
   const [requester, leaveType, settings] = await Promise.all([
@@ -397,10 +416,19 @@ export async function proxyRejectLeave(requestId: string, proxyId: string, comme
   const req = await findLeaveRequestById(requestId);
   if (!req) throw new AppError(404, '找不到請假申請');
   if (req.work_proxy_user_id !== proxyId) throw new AppError(403, '您不是此申請的代理人');
-  if (req.proxy_status !== 'pending') throw new AppError(400, '此申請已處理');
+  if (req.status !== 'pending' || req.proxy_status !== 'pending') throw new AppError(400, '此申請已處理');
 
-  await updateProxyStatus(requestId, 'rejected', comment ?? null);
-  await updateRequestStatus(requestId, 'rejected');
+  const [updated] = await db('leave_requests')
+    .where({ id: requestId, work_proxy_user_id: proxyId, status: 'pending', proxy_status: 'pending' })
+    .update({
+      proxy_status: 'rejected',
+      proxy_comment: comment ?? null,
+      proxy_acted_at: db.fn.now(),
+      status: 'rejected',
+      updated_at: db.fn.now(),
+    })
+    .returning('id');
+  if (!updated) throw new AppError(400, '此申請已處理');
 
   const [requester, proxy] = await Promise.all([
     findUserById(req.user_id),
@@ -427,8 +455,14 @@ export async function deleteLeaveRequest(requestId: string, userId: string) {
   if (!req) throw new AppError(404, '找不到請假申請');
   if (req.user_id !== userId) throw new AppError(403, '無權操作');
   if (req.status !== 'pending') throw new AppError(400, '只有待審核的申請可以刪除');
-  await deleteLeaveRequestById(requestId);
-  removeAttachmentFileQuietly(req.attachment_path);
+
+  const [deleted] = await db('leave_requests')
+    .where({ id: requestId, user_id: userId, status: 'pending' })
+    .delete()
+    .returning(['id', 'attachment_path']);
+  if (!deleted) throw new AppError(400, '只有待審核的申請可以刪除');
+
+  removeAttachmentFileQuietly(deleted.attachment_path);
 }
 
 export async function cancelLeaveRequest(requestId: string, userId: string) {
@@ -472,14 +506,30 @@ export async function verifyLeaveAttachmentOwner(requestId: string, userId: stri
   const req = await findLeaveRequestById(requestId);
   if (!req) throw new AppError(404, '找不到請假申請');
   if (req.user_id !== userId) throw new AppError(403, '無權操作');
+  if (!['pending', 'approved'].includes(req.status)) {
+    throw new AppError(400, '此狀態的請假申請無法上傳附件');
+  }
 }
 
 export async function uploadLeaveAttachment(requestId: string, userId: string, filename: string): Promise<void> {
-  const req = await findLeaveRequestById(requestId);
-  if (!req) throw new AppError(404, '找不到請假申請');
-  if (req.user_id !== userId) throw new AppError(403, '無權操作');
-  const oldPath = req.attachment_path;
-  await updateAttachmentPath(requestId, filename);
+  const oldPath = await db.transaction(async (trx) => {
+    const req = await trx('leave_requests')
+      .where({ id: requestId })
+      .forUpdate()
+      .first();
+    if (!req) throw new AppError(404, '找不到請假申請');
+    if (req.user_id !== userId) throw new AppError(403, '無權操作');
+    if (!['pending', 'approved'].includes(req.status)) {
+      throw new AppError(400, '此狀態的請假申請無法上傳附件');
+    }
+
+    await trx('leave_requests')
+      .where({ id: requestId })
+      .update({ attachment_path: filename, updated_at: trx.fn.now() });
+
+    return req.attachment_path as string | null;
+  });
+
   if (oldPath && oldPath !== filename) {
     removeAttachmentFileQuietly(oldPath);
   }

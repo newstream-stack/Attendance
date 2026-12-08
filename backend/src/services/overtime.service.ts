@@ -1,6 +1,6 @@
 import {
-  createOvertimeRequest, findOvertimeById, listMyOvertimeRequests,
-  listPendingOvertimeForApprover, updateOvertimeStatus,
+  findOvertimeById, listMyOvertimeRequests,
+  listPendingOvertimeForApprover,
 } from '../repositories/overtime.repository';
 import { listLeaveTypes } from '../repositories/leaveType.repository';
 import { findUserById, findUserByIdIncludeInactive, findFirstAdmin } from '../repositories/user.repository';
@@ -11,8 +11,12 @@ import { sendOvertimeApprovalRequestEmail } from '../utils/email';
 import { getSettings } from '../repositories/systemSettings.repository';
 import { UserRole } from '../types';
 
+function getTaipeiDateStr(d: Date | string): string {
+  return new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
+}
+
 function getTaipeiYear(d: Date | string): number {
-  return Number(new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }).slice(0, 4));
+  return Number(getTaipeiDateStr(d).slice(0, 4));
 }
 
 export async function submitOvertimeRequest(data: {
@@ -25,6 +29,11 @@ export async function submitOvertimeRequest(data: {
 }) {
   if (data.endTime <= data.startTime) throw new AppError(400, '結束時間須晚於開始時間');
 
+  // Ensure startTime and endTime belong to the same Taipei workDate
+  if (getTaipeiDateStr(data.startTime) !== data.workDate || getTaipeiDateStr(data.endTime) !== data.workDate) {
+    throw new AppError(400, '加班開始與結束時間須位於申請的加班日期內');
+  }
+
   // Deduct lunch break (12:30–13:30) from duration
   const toTaipeiMins = (d: Date) => {
     const local = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Taipei' }));
@@ -35,14 +44,30 @@ export async function submitOvertimeRequest(data: {
   const durationMins = deductLunchBreak(startMins, endMins);
   if (durationMins < 30) throw new AppError(400, '加班時間至少 30 分鐘（扣除午休後）');
 
-  const req = await createOvertimeRequest({
-    user_id: data.userId,
-    work_date: data.workDate,
-    start_time: data.startTime,
-    end_time: data.endTime,
-    duration_mins: durationMins,
-    reason: data.reason ?? null,
-    convert_to_comp: data.convertToComp,
+  const req = await db.transaction(async (trx) => {
+    await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`overtime:${data.userId}:${data.workDate}`]);
+    const overlapping = await trx('overtime_requests')
+      .where({ user_id: data.userId, work_date: data.workDate })
+      .whereIn('status', ['pending', 'approved'])
+      .where('start_time', '<', data.endTime)
+      .where('end_time', '>', data.startTime)
+      .first();
+    if (overlapping) {
+      throw new AppError(409, '該時段已有重複或重疊的加班申請');
+    }
+
+    const [created] = await trx('overtime_requests')
+      .insert({
+        user_id: data.userId,
+        work_date: data.workDate,
+        start_time: data.startTime,
+        end_time: data.endTime,
+        duration_mins: durationMins,
+        reason: data.reason ?? null,
+        convert_to_comp: data.convertToComp,
+      })
+      .returning('*');
+    return created;
   });
 
   // Send approval request email to manager or admin (+ CC list from settings)
@@ -177,5 +202,9 @@ export async function cancelOvertimeRequest(requestId: string, userId: string) {
   if (req.user_id !== userId) throw new AppError(403, '無權操作');
   if (req.status !== 'pending') throw new AppError(400, '僅能取消待審核的申請');
 
-  await updateOvertimeStatus(requestId, 'cancelled');
+  const [updated] = await db('overtime_requests')
+    .where({ id: requestId, user_id: userId, status: 'pending' })
+    .update({ status: 'cancelled', updated_at: db.fn.now() })
+    .returning('id');
+  if (!updated) throw new AppError(400, '僅能取消待審核的申請');
 }

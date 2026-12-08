@@ -37,9 +37,17 @@ export function createRateLimiter(options: {
 
     if (!existing || existing.resetAt <= now) {
       if (buckets.size >= maxEntries) {
-        // Evict oldest expired/first entry to keep memory bounded
-        const firstKey = buckets.keys().next().value;
-        if (firstKey) buckets.delete(firstKey);
+        // Prune expired buckets first so active rate-limit entries are not evicted prematurely
+        for (const [k, b] of buckets) {
+          if (b.resetAt <= now) {
+            buckets.delete(k);
+          }
+        }
+        // Only evict oldest active bucket if still at capacity after pruning
+        if (buckets.size >= maxEntries) {
+          const firstKey = buckets.keys().next().value;
+          if (firstKey) buckets.delete(firstKey);
+        }
       }
       buckets.set(key, { count: 1, resetAt: now + options.windowMs });
       next();

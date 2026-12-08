@@ -16,8 +16,8 @@ router.use(authMiddleware, requireRole('admin', 'manager'));
 
 function csvEscape(val: unknown): string {
   let s = val == null ? '' : String(val);
-  // Prevent CSV formula injection in Excel for non-numeric strings starting with =, +, -, @, tab, CR
-  if (s.length > 0 && /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) {
+  // Prevent CSV formula injection in Excel (including leading whitespace / CR / LF)
+  if (s.length > 0 && /^\s*[=+\-@\t\r\n]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s.trim())) {
     s = `'${s}`;
   }
   if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
@@ -58,14 +58,11 @@ function workdaysInRange(start: string, end: string): string[] {
   return dates;
 }
 
-/** PostgreSQL DATE 欄位（'YYYY-MM-DD' 字串）取前 10 碼 */
+/** PostgreSQL DATE 欄位（字串或 Date 物件）統一轉為台北時區 YYYY-MM-DD */
 function toDateStr(val: unknown): string {
   if (typeof val === 'string') return val.substring(0, 10);
   if (val instanceof Date) {
-    const y = val.getUTCFullYear();
-    const mo = String(val.getUTCMonth() + 1).padStart(2, '0');
-    const d = String(val.getUTCDate()).padStart(2, '0');
-    return `${y}-${mo}-${d}`;
+    return val.toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
   }
   return String(val).substring(0, 10);
 }
@@ -75,11 +72,23 @@ function tsToTaipeiDate(val: unknown): string {
   return new Date(val as string).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
 }
 
+const MAX_REPORT_RANGE_DAYS = 366;
+
+function isValidDateRange(start: string, end: string): boolean {
+  const s = new Date(start + 'T00:00:00Z').getTime();
+  const e = new Date(end + 'T00:00:00Z').getTime();
+  if (Number.isNaN(s) || Number.isNaN(e) || e < s) return false;
+  const diffDays = Math.floor((e - s) / 86_400_000) + 1;
+  return diffDays <= MAX_REPORT_RANGE_DAYS;
+}
+
 const rangeSchema = z.object({
-  start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  start: z.string().date('開始日期無效'),
+  end: z.string().date('結束日期無效'),
   user_id: z.string().uuid().optional(),
   format: z.string().optional(),
+}).refine((q) => isValidDateRange(q.start, q.end), {
+  message: `日期區間無效或超過上限（最多 ${MAX_REPORT_RANGE_DAYS} 天）`,
 });
 
 // GET /api/v1/reports/attendance?start=&end=&user_id=&format=csv
@@ -126,7 +135,7 @@ router.get(
       ]);
       // Set of `${user_id}_YYYY-MM-DD` for specific dates
       const compMorningDateSet = new Set(
-        compMorningDateRows.map(r => `${r.user_id}_${String(r.work_date).substring(0, 10)}`),
+        compMorningDateRows.map(r => `${r.user_id}_${toDateStr(r.work_date)}`),
       );
       // Map: user_id → Set<dow>
       const compMorningSchedMap = new Map<string, Set<number>>();
@@ -146,7 +155,7 @@ router.get(
       // 特約排程：dispatchDateMap: `${user_id}_YYYY-MM-DD` → clock_in_time | null
       const dispatchDateMap = new Map<string, string | null>();
       for (const d of dispatchDateRows) {
-        dispatchDateMap.set(`${d.user_id}_${String(d.work_date).substring(0, 10)}`, d.clock_in_time);
+        dispatchDateMap.set(`${d.user_id}_${toDateStr(d.work_date)}`, d.clock_in_time);
       }
       // dispatchScheduleMap: user_id → Map<dow, clock_in_time>
       const dispatchScheduleMap = new Map<string, Map<number, string>>();
@@ -239,7 +248,7 @@ router.get(
           : [[], []];
 
         // dispatchExtraSet: 個別例外日 `${user_id}_YYYY-MM-DD`
-        const dispatchExtraSet = new Set(dispatchRows.map(r => `${r.user_id}_${r.work_date.toString().substring(0, 10)}`));
+        const dispatchExtraSet = new Set(dispatchRows.map(r => `${r.user_id}_${toDateStr(r.work_date)}`));
 
         // scheduleMap: user_id → Set<day_of_week>（0=日…6=六）
         const scheduleMap = new Map<string, Set<number>>();
@@ -345,11 +354,13 @@ router.get(
   '/leave-summary',
   validate({
     query: z.object({
-      start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      start: z.string().date('開始日期無效'),
+      end: z.string().date('結束日期無效'),
       user_id: z.string().uuid().optional(),
       leave_type_id: z.string().uuid().optional(),
       format: z.string().optional(),
+    }).refine((q) => isValidDateRange(q.start, q.end), {
+      message: `日期區間無效或超過上限（最多 ${MAX_REPORT_RANGE_DAYS} 天）`,
     }),
   }),
   async (req: Request, res: Response, next: NextFunction) => {
@@ -404,8 +415,8 @@ router.get(
   '/monthly-summary',
   validate({
     query: z.object({
-      year: z.string().regex(/^\d{4}$/),
-      month: z.string().regex(/^\d{1,2}$/),
+      year: z.string().regex(/^\d{4}$/).refine((v) => Number(v) >= 2000 && Number(v) <= 2100, '年份無效'),
+      month: z.string().regex(/^\d{1,2}$/).refine((v) => Number(v) >= 1 && Number(v) <= 12, '月份無效'),
       format: z.string().optional(),
     }),
   }),
@@ -460,7 +471,7 @@ router.get(
       ]);
 
       const mCompMorningDateSet = new Set(
-        mCompMorningDateRows.map((r: { user_id: string; work_date: unknown }) => `${r.user_id}_${String(r.work_date).substring(0, 10)}`),
+        mCompMorningDateRows.map((r: { user_id: string; work_date: unknown }) => `${r.user_id}_${toDateStr(r.work_date)}`),
       );
       const mCompMorningSchedMap = new Map<string, Set<number>>();
       for (const s of mCompMorningScheduleRows as { user_id: string; days_of_week: string }[]) {
@@ -475,7 +486,7 @@ router.get(
 
       const mDispatchDateMap = new Map<string, string | null>();
       for (const d of mDispatchDateRows as { user_id: string; work_date: unknown; clock_in_time: string | null }[]) {
-        mDispatchDateMap.set(`${d.user_id}_${String(d.work_date).substring(0, 10)}`, d.clock_in_time);
+        mDispatchDateMap.set(`${d.user_id}_${toDateStr(d.work_date)}`, d.clock_in_time);
       }
       const mDispatchScheduleMap = new Map<string, Map<number, string>>();
       for (const s of mDispatchScheduleRows as { user_id: string; days_of_week: string; clock_in_time: string }[]) {

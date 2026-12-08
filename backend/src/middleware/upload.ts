@@ -13,7 +13,12 @@ if (!fs.existsSync(UPLOAD_DIR)) {
 
 export const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 接收上限 10 MB，壓縮後遠小於此
+  limits: {
+    fileSize: 10 * 1024 * 1024, // 接收上限 10 MB，壓縮後遠小於此
+    files: 1,
+    fields: 0,
+    parts: 1,
+  },
   fileFilter: (_req, file, cb) => {
     const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
     if (allowed.includes(file.mimetype)) {
@@ -38,10 +43,10 @@ export async function saveAttachment(file: Express.Multer.File): Promise<string>
     return filename;
   }
 
-  // 縮至最大 800×800，65% JPEG 品質，sharp 解碼本身亦會驗證圖片格式
+  // 縮至最大 800×800，65% JPEG 品質，限制最大像素數防解碼記憶體炸彈
   const filename = `${id}.jpg`;
   try {
-    await sharp(file.buffer)
+    await sharp(file.buffer, { limitInputPixels: 25_000_000 })
       .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 65 })
       .toFile(resolveAttachmentPath(filename));

@@ -2,16 +2,34 @@ import net from 'net';
 import { db } from '../config/database';
 import { AllowedIp } from '../types';
 import { normalizeIp } from '../utils/clientIp';
+import { AppError } from '../middleware/errorHandler';
 
 export async function listAllowedIps(): Promise<AllowedIp[]> {
   return db<AllowedIp>('allowed_ips').orderBy('created_at', 'asc');
 }
 
 export async function createAllowedIp(ipAddress: string, label: string | null, createdBy: string): Promise<AllowedIp> {
-  const [row] = await db<AllowedIp>('allowed_ips')
-    .insert({ ip_address: ipAddress, label, created_by: createdBy })
-    .returning('*');
-  return row;
+  return db.transaction(async (trx) => {
+    await trx.raw("SELECT pg_advisory_xact_lock(hashtext('allowed_ips:write'))");
+
+    // Check canonical network equivalence against existing entries (e.g. 192.168.10.55/24 === 192.168.10.0/24)
+    const duplicate = await trx<AllowedIp>('allowed_ips')
+      .whereRaw('network(ip_address)::inet = network(?::inet)::inet', [ipAddress])
+      .first();
+
+    if (duplicate) {
+      throw new AppError(409, '此 IP 或網段已存在');
+    }
+
+    const [row] = await trx<AllowedIp>('allowed_ips')
+      .insert({
+        ip_address: trx.raw('network(?::inet)::inet', [ipAddress]) as unknown as string,
+        label,
+        created_by: createdBy,
+      })
+      .returning('*');
+    return row;
+  });
 }
 
 export async function deleteAllowedIp(id: string): Promise<void> {

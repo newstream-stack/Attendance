@@ -27,20 +27,39 @@ export async function updateRules(data: { deadline_working_days?: number; reason
 
 /** Returns the deadline Date (end of the Nth working day after workDate) */
 async function calcDeadline(workDate: string, deadlineDays: number): Promise<Date> {
+  // Validate real calendar date to prevent infinite loop on invalid dates like 2026-02-31
+  const [yStr, mStr, dStr] = workDate.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const checkDate = new Date(Date.UTC(y, m - 1, d));
+  if (
+    !Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d) ||
+    checkDate.getUTCFullYear() !== y || checkDate.getUTCMonth() !== m - 1 || checkDate.getUTCDate() !== d
+  ) {
+    throw new AppError(422, '無效的補打卡日期');
+  }
+  const safeDeadlineDays = Math.min(Math.max(1, deadlineDays), 365);
+
   // Work with Taiwan-timezone date strings to avoid UTC offset issues
-  const toTaipeiDate = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
+  const toTaipeiDate = (dt: Date) => dt.toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
   const addDay = (dateStr: string) => {
-    const d = new Date(`${dateStr}T00:00:00+08:00`);
-    d.setDate(d.getDate() + 1);
-    return toTaipeiDate(d);
+    const dt = new Date(`${dateStr}T00:00:00+08:00`);
+    if (Number.isNaN(dt.getTime())) throw new AppError(422, '無效的補打卡日期');
+    dt.setDate(dt.getDate() + 1);
+    return toTaipeiDate(dt);
   };
-  const dayOfWeekTaipei = (dateStr: string) => new Date(`${dateStr}T12:00:00+08:00`).getDay();
+  const dayOfWeekTaipei = (dateStr: string) => {
+    const dt = new Date(`${dateStr}T12:00:00+08:00`);
+    if (Number.isNaN(dt.getTime())) throw new AppError(422, '無效的補打卡日期');
+    return dt.getDay();
+  };
 
   let curDateStr = addDay(workDate); // start from next day
 
-  const year = Number(workDate.slice(0, 4));
+  const year = y;
   const holidays = await db('public_holidays')
-    .whereBetween('year', [year, year + 1])
+    .whereBetween('year', [year, year + 2])
     .select('holiday_date')
     .then((rows: { holiday_date: string | Date }[]) =>
       new Set(rows.map((r) =>
@@ -51,19 +70,20 @@ async function calcDeadline(workDate: string, deadlineDays: number): Promise<Dat
     );
 
   let count = 0;
-  while (count < deadlineDays) {
+  let guard = 0;
+  const maxIterations = safeDeadlineDays * 4 + 60;
+  while (count < safeDeadlineDays) {
+    if (++guard > maxIterations) {
+      throw new AppError(500, '無法計算補打卡截止日');
+    }
     const dow = dayOfWeekTaipei(curDateStr);
     if (dow !== 0 && dow !== 6 && !holidays.has(curDateStr)) {
       count++;
     }
-    if (count < deadlineDays) curDateStr = addDay(curDateStr);
+    if (count < safeDeadlineDays) curDateStr = addDay(curDateStr);
   }
 
-  const cur = new Date(curDateStr + 'T00:00:00+08:00'); // keep cur for the return below
-
-  // Deadline is end of that working day in Taiwan time (23:59:59 +08:00)
-  const deadlineDateStr = cur.toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
-  return new Date(`${deadlineDateStr}T23:59:59+08:00`);
+  return new Date(`${curDateStr}T23:59:59+08:00`);
 }
 
 // ─── Requests ─────────────────────────────────────────────────────────────────
@@ -147,31 +167,33 @@ export async function approveRequest(
     throw new AppError(403, '無法審核自己的補打卡申請');
   }
 
-  // Atomic status transition prevents concurrent double-approval
-  const [updated] = await db('makeup_punch_requests')
-    .where({ id, status: 'pending' })
-    .update({
-      status: 'approved',
-      reviewed_by: reviewerId,
-      review_comment: comment ?? null,
-      reviewed_at: db.fn.now(),
-      updated_at: db.fn.now(),
-    })
-    .returning('id');
-  if (!updated) throw new AppError(400, '此申請已處理');
-
-  // Update attendance_records
   const dateStr = typeof req.work_date === 'string'
     ? req.work_date.slice(0, 10)
     : new Date(req.work_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
-  // Build full timestamp from work_date + requested_time (assume Taipei)
   const clockTime = `${dateStr}T${req.requested_time}+08:00`;
 
-  if (req.punch_type === 'clock_in') {
-    await upsertClockIn(req.user_id, dateStr, clockTime);
-  } else {
-    await updateClockOut(req.user_id, dateStr, clockTime);
-  }
+  // Atomic transaction sharing the same advisory lock as clock-in/clock-out
+  await db.transaction(async (trx) => {
+    await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`clockin:${req.user_id}:${dateStr}`]);
+
+    const [updated] = await trx('makeup_punch_requests')
+      .where({ id, status: 'pending' })
+      .update({
+        status: 'approved',
+        reviewed_by: reviewerId,
+        review_comment: comment ?? null,
+        reviewed_at: trx.fn.now(),
+        updated_at: trx.fn.now(),
+      })
+      .returning('id');
+    if (!updated) throw new AppError(400, '此申請已處理');
+
+    if (req.punch_type === 'clock_in') {
+      await upsertClockIn(req.user_id, dateStr, clockTime, trx);
+    } else {
+      await updateClockOut(req.user_id, dateStr, clockTime, trx);
+    }
+  });
 }
 
 export async function rejectRequest(
@@ -201,10 +223,15 @@ export async function rejectRequest(
 }
 
 export async function cancelRequest(id: string, userId: string) {
-  const req = await findRequestById(id);
-  if (!req) throw new AppError(404, '找不到補打卡申請');
-  if (req.user_id !== userId) throw new AppError(403, '無權操作');
-  if (req.status !== 'pending') throw new AppError(400, '只能取消待審中的申請');
+  const [updated] = await db('makeup_punch_requests')
+    .where({ id, user_id: userId, status: 'pending' })
+    .update({ status: 'cancelled', updated_at: db.fn.now() })
+    .returning('id');
 
-  await updateRequestStatus(id, 'cancelled');
+  if (!updated) {
+    const req = await findRequestById(id);
+    if (!req) throw new AppError(404, '找不到補打卡申請');
+    if (req.user_id !== userId) throw new AppError(403, '無權操作');
+    throw new AppError(400, '只能取消待審中的申請');
+  }
 }

@@ -26,7 +26,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
 
   try {
     const payload = verifyToken(token);
-    if (payload.type === 'refresh' || !payload.sub || !payload.email || !payload.role) {
+    if (payload.type !== 'access' || !payload.sub || !payload.email || !payload.role) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }

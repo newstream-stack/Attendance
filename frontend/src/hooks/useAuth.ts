@@ -1,7 +1,7 @@
 import { useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '@/store/authStore'
-import { apiClient } from '@/api/client'
+import { apiClient, bumpSessionGeneration } from '@/api/client'
 
 export function useAuth() {
   const { user, isLoading, setAuth, clearAuth } = useAuthStore()
@@ -19,12 +19,14 @@ export function useAuth() {
         mustChangePassword: boolean
       }
     }>('/auth/login', { email, password })
+    bumpSessionGeneration()
     queryClient.clear()
     setAuth(data.user, data.accessToken)
     return data.user
   }, [setAuth, queryClient])
 
   const logout = useCallback(async () => {
+    bumpSessionGeneration()
     try {
       await apiClient.post('/auth/logout')
     } finally {

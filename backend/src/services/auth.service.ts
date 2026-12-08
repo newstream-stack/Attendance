@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { findUserByEmail, findUserById, updatePassword, setResetToken, findUserByResetToken, clearResetToken } from '../repositories/user.repository';
+import { db } from '../config/database';
+import { findUserByEmail, findUserById, updatePassword, setResetToken } from '../repositories/user.repository';
 import { signAccessToken, signRefreshToken, verifyToken } from '../utils/jwt';
 import { AppError } from '../middleware/errorHandler';
 import { sendPasswordResetEmail } from '../utils/email';
@@ -50,7 +51,7 @@ export async function refreshSession(token: string) {
   }
 
   const user = await findUserById(payload.sub);
-  if (!user) throw new AppError(401, 'Unauthorized');
+  if (!user || !user.is_active) throw new AppError(401, 'Unauthorized');
 
   const accessToken = signAccessToken({ id: user.id, email: user.email, role: user.role });
   const refreshToken = signRefreshToken(user.id);
@@ -83,7 +84,7 @@ export async function changePassword(userId: string, oldPassword: string, newPas
 export async function forgotPassword(email: string): Promise<void> {
   const user = await findUserByEmail(email);
   // Always return success to avoid email enumeration
-  if (!user) return;
+  if (!user || !user.is_active) return;
 
   const token = crypto.randomBytes(32).toString('hex');
   const expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
@@ -92,10 +93,19 @@ export async function forgotPassword(email: string): Promise<void> {
 }
 
 export async function resetPassword(token: string, newPassword: string): Promise<void> {
-  const user = await findUserByResetToken(token);
-  if (!user) throw new AppError(400, '重設連結無效或已過期');
-
   const newHash = await bcrypt.hash(newPassword, 10);
-  await updatePassword(user.id, newHash);
-  await clearResetToken(user.id);
+  const updated = await db('users')
+    .where({ password_reset_token: token, is_active: true })
+    .whereNull('deleted_at')
+    .where('password_reset_expires', '>', db.fn.now())
+    .update({
+      password_hash: newHash,
+      must_change_password: false,
+      password_reset_token: null,
+      password_reset_expires: null,
+      updated_at: db.fn.now(),
+    })
+    .returning('id');
+
+  if (updated.length === 0) throw new AppError(400, '重設連結無效或已過期');
 }

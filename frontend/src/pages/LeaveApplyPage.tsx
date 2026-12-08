@@ -30,6 +30,9 @@ const schema = z.object({
 }).refine((d) => !d.half_day || !!d.half_day_period, {
   message: '請選擇上午或下午',
   path: ['half_day_period'],
+}).refine((d) => !d.half_day || d.start_time === d.end_time, {
+  message: '半天假起迄日期須為同一天',
+  path: ['end_time'],
 })
 
 type FormData = z.infer<typeof schema>
@@ -44,6 +47,7 @@ export default function LeaveApplyPage() {
   const uploadAttachment = useUploadLeaveAttachment()
   const [isHalfDay, setIsHalfDay] = useState(false)
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null)
+  const [createdRequestId, setCreatedRequestId] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const proxyCandidates = colleagues.filter((c) => c.id !== user?.id)
@@ -57,24 +61,30 @@ export default function LeaveApplyPage() {
   const startDateValue = watch('start_time')
 
   const onSubmit = async (data: FormData) => {
+    let requestId = createdRequestId
     try {
-      const startISO = `${data.start_time}T09:00:00+08:00`
-      const endISO = `${data.end_time}T18:00:00+08:00`
+      if (!requestId) {
+        const startISO = `${data.start_time}T09:00:00+08:00`
+        const endISO = `${data.end_time}T18:00:00+08:00`
 
-      const result = await submitLeave.mutateAsync({
-        leave_type_id: data.leave_type_id,
-        start_time: startISO,
-        end_time: endISO,
-        half_day: data.half_day,
-        half_day_period: data.half_day ? data.half_day_period : null,
-        work_proxy_user_id: data.work_proxy_user_id ?? null,
-        reason: data.reason || null,
-      })
-
-      if (attachmentFile) {
-        await uploadAttachment.mutateAsync({ id: result.id, file: attachmentFile })
+        const result = await submitLeave.mutateAsync({
+          leave_type_id: data.leave_type_id,
+          start_time: startISO,
+          end_time: endISO,
+          half_day: data.half_day,
+          half_day_period: data.half_day ? data.half_day_period : null,
+          work_proxy_user_id: data.work_proxy_user_id ?? null,
+          reason: data.reason || null,
+        })
+        requestId = result.id
+        setCreatedRequestId(result.id)
       }
 
+      if (attachmentFile && requestId) {
+        await uploadAttachment.mutateAsync({ id: requestId, file: attachmentFile })
+      }
+
+      setCreatedRequestId(null)
       toast({
         title: '請假申請已送出',
         description: data.work_proxy_user_id ? '等待代理人確認後，再進入主管審核' : '等待主管審核',
@@ -83,7 +93,15 @@ export default function LeaveApplyPage() {
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: string } } })
         ?.response?.data?.error ?? '送出失敗，請再試'
-      toast({ variant: 'destructive', title: '申請失敗', description: msg })
+      if (requestId && attachmentFile) {
+        toast({
+          variant: 'destructive',
+          title: '假單已建立，但附件上傳失敗',
+          description: `${msg}。請重新選擇附件後再按一次「送出申請」重試上傳，或前往假單紀錄補傳。`,
+        })
+      } else {
+        toast({ variant: 'destructive', title: '申請失敗', description: msg })
+      }
     }
   }
 
@@ -125,7 +143,12 @@ export default function LeaveApplyPage() {
                 />
               </FormField>
               <FormField label="結束日期" error={errors.end_time} required>
-                <Input type="date" {...register('end_time')} />
+                <Input
+                  type="date"
+                  readOnly={isHalfDay}
+                  className={isHalfDay ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : undefined}
+                  {...register('end_time')}
+                />
               </FormField>
             </div>
 

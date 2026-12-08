@@ -73,7 +73,7 @@ FRONTEND_URL=http://192.168.1.100:18080
 CORS_ORIGIN=http://192.168.1.100:18080
 COOKIE_SECURE=false
 COOKIE_SAME_SITE=lax
-TRUST_PROXY=1
+TRUST_PROXY=127.0.0.1,::1,172.16.0.0/12
 ```
 
 ### 情境 B：透過 DSM 反向代理掛載 HTTPS 網域（強烈建議）
@@ -90,10 +90,10 @@ FRONTEND_URL=https://attendance.company.com
 CORS_ORIGIN=https://attendance.company.com
 COOKIE_SECURE=true
 COOKIE_SAME_SITE=lax
-TRUST_PROXY=2
+TRUST_PROXY=127.0.0.1,::1,172.16.0.0/12
 ```
 
-> **打卡 IP 白名單安全提醒**：`TRUST_PROXY` 決定後端取用 `X-Forwarded-For` 的層數。直接存取 `NAS:18080` 設 `1`；前方多一層 DSM 反向代理設 `2`。設對層數才能同時準確辨識員工內網 IP 並防止惡意偽造 Header。
+> **打卡 IP 白名單安全提醒**：`attendance-web`（Nginx，`network_mode: host`）僅信任 `127.0.0.1` / `::1`（DSM 反向代理）傳來的 `X-Forwarded-For`，並對所有內網/外網直連自動忽略偽造 Header，將驗證後的單一 `$remote_addr` 轉送給後端。因此無論情境 A 或情境 B，`TRUST_PROXY` 皆保持預設 `127.0.0.1,::1,172.16.0.0/12` 即可。部署完成後請至管理員「IP 白名單」頁面透過「偵測目前 IP」確認回報為真實內網/外網來源 IP（而非 `127.0.0.1` 或 `172.x.x.x`）。
 
 ---
 
@@ -103,10 +103,10 @@ TRUST_PROXY=2
 
 ```bash
 cd /volume1/docker/attendance/app
-sudo docker compose -f docker-compose.nas.yml up -d --build
+sudo docker compose -p attendance -f docker-compose.nas.yml up -d --build
 
 # 確認三個容器皆為 healthy
-sudo docker compose -f docker-compose.nas.yml ps
+sudo docker compose -p attendance -f docker-compose.nas.yml ps
 curl -s http://127.0.0.1:18080/health
 ```
 

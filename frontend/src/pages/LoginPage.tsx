@@ -48,13 +48,13 @@ export default function LoginPage() {
   const onSubmit = async (data: LoginForm) => {
     setLoading(true)
     try {
+      localStorage.removeItem(LEGACY_PASSWORD_KEY)
+      const loggedInUser = await login(data.email, data.password)
       if (rememberMe) {
         localStorage.setItem(REMEMBER_EMAIL_KEY, data.email)
       } else {
         localStorage.removeItem(REMEMBER_EMAIL_KEY)
       }
-      localStorage.removeItem(LEGACY_PASSWORD_KEY)
-      const loggedInUser = await login(data.email, data.password)
       navigate(loggedInUser.role === 'admin' ? '/admin/reports' : '/dashboard')
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: string } } })

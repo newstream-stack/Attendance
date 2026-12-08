@@ -1,7 +1,7 @@
 import { db } from '../config/database';
 import { findAllowedIpByAddress } from '../repositories/allowedIp.repository';
 import {
-  findTodayRecord, clockOut, listRecords, listAllRecords,
+  findTodayRecord, listRecords, listAllRecords,
 } from '../repositories/attendance.repository';
 import { getSettings } from '../repositories/systemSettings.repository';
 import { findUserById } from '../repositories/user.repository';
@@ -15,8 +15,15 @@ import { AttendanceRecord } from '../types';
 
 const COMP_MORNING_START_MINS = 13 * 60 + 30; // 13:30
 
-function getTaipeiDateString(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }); // YYYY-MM-DD
+function getTaipeiDateString(date: Date = new Date()): string {
+  return date.toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }); // YYYY-MM-DD
+}
+
+function toDateStr(val: unknown): string {
+  if (val instanceof Date) {
+    return val.toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
+  }
+  return String(val).slice(0, 10);
 }
 
 function toTaipeiMinutes(ts: Date | string): number {
@@ -48,13 +55,13 @@ export async function clockInService(userId: string, ipAddress: string) {
   const allowed = await findAllowedIpByAddress(ipAddress);
   if (!allowed) throw new AppError(403, `此 IP（${ipAddress}）不允許打卡`);
 
-  const workDate = getTaipeiDateString();
+  const now = new Date();
+  const workDate = getTaipeiDateString(now);
   const existing = await findTodayRecord(userId, workDate);
   if (existing) throw new AppError(409, '今日已打卡上班');
 
   // Late detection: compare current Taipei time against expected start time + tolerance
   const [user, settings] = await Promise.all([findUserById(userId), getSettings()]);
-  const now = new Date();
   const taipeiNow = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Taipei' }));
   const nowMins = taipeiNow.getHours() * 60 + taipeiNow.getMinutes();
 
@@ -109,7 +116,7 @@ export async function clockInService(userId: string, ipAddress: string) {
     const [record] = await trx<AttendanceRecord>('attendance_records')
       .insert({
         user_id: userId,
-        clock_in: trx.fn.now(),
+        clock_in: now,
         work_date: workDate,
         status: 'active',
         ip_address: ipAddress,
@@ -124,30 +131,32 @@ export async function clockOutService(userId: string, ipAddress: string) {
   const allowed = await findAllowedIpByAddress(ipAddress);
   if (!allowed) throw new AppError(403, `此 IP（${ipAddress}）不允許打卡`);
 
-  const workDate = getTaipeiDateString();
-  const record = await findTodayRecord(userId, workDate);
+  const now = new Date();
+  const workDate = getTaipeiDateString(now);
 
-  if (!record) throw new AppError(404, '找不到今日打卡紀錄');
-  if (record.status === 'completed') throw new AppError(409, '今日已打卡下班');
+  return db.transaction(async (trx) => {
+    await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`clockin:${userId}:${workDate}`]);
+    const record = await findTodayRecord(userId, workDate, trx);
 
-  const [settings, compMorning, compMorningSchedules] = await Promise.all([
-    getSettings(),
-    findCompMorningDateByDate(userId, workDate),
-    listCompMorningSchedules(userId),
-  ]);
+    if (!record) throw new AppError(404, '找不到今日打卡紀錄');
+    if (record.status === 'completed') throw new AppError(409, '今日已打卡下班');
 
-  const taipeiNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Taipei' }));
-  const todayDow = taipeiNow.getDay();
-  const isCompMorning = !!(compMorning || compMorningSchedules.find(
-    s => s.days_of_week.split(',').map(Number).includes(todayDow),
-  ));
+    const startMins = toTaipeiMinutes(record.clock_in);
+    const endMins = toTaipeiMinutes(now);
+    const durationMins = deductLunchBreak(startMins, endMins);
 
-  const startMins = toTaipeiMinutes(record.clock_in);
-  const endMins = toTaipeiMinutes(new Date());
-  const actual = deductLunchBreak(startMins, endMins);
-  const durationMins = actual;
+    const [updated] = await trx<AttendanceRecord>('attendance_records')
+      .where({ id: record.id, status: 'active' })
+      .update({
+        clock_out: now,
+        duration_mins: durationMins,
+        status: 'completed',
+      })
+      .returning('*');
 
-  return clockOut(record.id, durationMins);
+    if (!updated) throw new AppError(409, '今日已打卡下班');
+    return updated;
+  });
 }
 
 export async function getTodayRecord(userId: string) {
@@ -192,7 +201,7 @@ export async function getMyHistory(userId: string, startDate: string, endDate: s
 
   const dispatchDateMap = new Map<string, string | null>();
   for (const d of dispatchDateRows) {
-    dispatchDateMap.set(String(d.work_date).substring(0, 10), d.clock_in_time);
+    dispatchDateMap.set(toDateStr(d.work_date), d.clock_in_time);
   }
   const dispatchSchedMap = new Map<number, string>();
   for (const s of dispatchScheduleRows) {
@@ -201,12 +210,7 @@ export async function getMyHistory(userId: string, startDate: string, endDate: s
     });
   }
 
-  const compMorningSet = new Set(compMorningRows.map(r => String(r.work_date).substring(0, 10)));
-
-  const toDateStr = (val: unknown) =>
-    typeof val === 'string'
-      ? val.substring(0, 10)
-      : new Date(val as Date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
+  const compMorningSet = new Set(compMorningRows.map(r => toDateStr(r.work_date)));
 
   const isCompMorningDay = (dateStr: string): boolean => {
     if (compMorningSet.has(dateStr)) return true;
