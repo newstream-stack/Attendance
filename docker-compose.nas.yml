@@ -20,6 +20,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-attendance}
       POSTGRES_USER: ${POSTGRES_USER:-attendance_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PGDATA: /var/lib/postgresql/data/pgdata
       TZ: Asia/Taipei
       PGTZ: Asia/Taipei
     # 針對 8GB NAS 與內網人數調校 PostgreSQL 記憶體參數
@@ -52,11 +53,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
 
   attendance-backend:
     build:
@@ -90,11 +86,6 @@ services:
     depends_on:
       attendance-db:
         condition: service_healthy
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
 
   attendance-web:
     build:
@@ -117,11 +108,6 @@ services:
     depends_on:
       attendance-backend:
         condition: service_healthy
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
 
 networks:
   attendance_net:
