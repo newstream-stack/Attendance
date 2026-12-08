@@ -13,7 +13,7 @@ services:
     image: postgres:16-alpine
     container_name: attendance-db
     restart: unless-stopped
-    cpus: "1.0"
+    cpu_shares: 512
     mem_limit: 512m
     shm_size: 128m
     environment:
@@ -65,7 +65,7 @@ services:
       target: production
     container_name: attendance-backend
     restart: unless-stopped
-    cpus: "1.0"
+    cpu_shares: 512
     mem_limit: 384m
     environment:
       NODE_ENV: production
@@ -105,7 +105,7 @@ services:
         VITE_API_BASE_URL: /api/v1
     container_name: attendance-web
     restart: unless-stopped
-    cpus: "0.5"
+    cpu_shares: 256
     mem_limit: 64m
     environment:
       TZ: Asia/Taipei

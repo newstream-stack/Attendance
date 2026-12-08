@@ -20,11 +20,11 @@
 [attendance-db]       PostgreSQL 16 Alpine (不對外開放埠)
 ```
 
-| 容器 | 映像 | 主機埠 | CPU 上限 | RAM 上限 | 持久化掛載 |
+| 容器 | 映像 | 主機埠 | CPU 權重 | RAM 上限 | 持久化掛載 |
 | --- | --- | --- | --- | --- | --- |
-| `attendance-web` | `nginx:alpine` | `18080:80` | `0.5` | `64 MB` | 無 |
-| `attendance-backend` | `node:20-alpine` | 無（僅內部） | `1.0` | `384 MB`（Heap 上限 256MB） | `${DATA_DIR}/uploads:/app/uploads` |
-| `attendance-db` | `postgres:16-alpine` | 無（僅內部） | `1.0` | `512 MB`（`shared_buffers=128MB`） | `${DATA_DIR}/postgres:/var/lib/postgresql/data` |
+| `attendance-web` | `nginx:alpine` | `18080:80` | `cpu_shares: 256` | `64 MB` | 無 |
+| `attendance-backend` | `node:20-alpine` | 無（僅內部） | `cpu_shares: 512` | `384 MB`（Heap 上限 256MB） | `${DATA_DIR}/uploads:/app/uploads` |
+| `attendance-db` | `postgres:16-alpine` | 無（僅內部） | `cpu_shares: 512` | `512 MB`（`shared_buffers=128MB`） | `${DATA_DIR}/postgres:/var/lib/postgresql/data` |
 
 - **總記憶體硬上限**：**960 MB**（不到 8GB ECC RAM 的 12%，為 DSM、SMB 檔案服務與未來 ERP + MySQL 保留 > 7GB 空間）。
 - **連接埠隔離**：僅使用 `18080`，完全避開 DSM (`5000/5001`)、Web (`80/443/8080`)、MySQL (`3306`)、PostgreSQL (`5432`) 與常見開發埠 (`3000/4000`)。
