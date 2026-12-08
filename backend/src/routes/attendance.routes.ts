@@ -11,15 +11,19 @@ const router = Router();
 
 router.use(authMiddleware);
 
+function getClientIp(req: Request): string {
+  // Rely on Express req.ip which honors app.set('trust proxy', env.TRUST_PROXY)
+  // instead of trusting arbitrary client-supplied X-Forwarded-For headers.
+  const raw = req.ip ?? req.socket.remoteAddress ?? '';
+  if (raw === '::1') return '127.0.0.1';
+  if (raw.startsWith('::ffff:')) return raw.slice(7);
+  return raw;
+}
+
 // POST /api/v1/attendance/clock-in
 router.post('/clock-in', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    // Support proxy headers (nginx / load balancer)
-    const raw = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim()
-      ?? req.socket.remoteAddress
-      ?? '';
-    // Normalize IPv6 loopback and IPv4-mapped IPv6 to plain IPv4
-    const ip = raw === '::1' ? '127.0.0.1' : raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+    const ip = getClientIp(req);
     const record = await clockInService(req.user!.id, ip);
     res.status(201).json(record);
   } catch (err) {
@@ -30,10 +34,7 @@ router.post('/clock-in', async (req: Request, res: Response, next: NextFunction)
 // POST /api/v1/attendance/clock-out
 router.post('/clock-out', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const raw = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim()
-      ?? req.socket.remoteAddress
-      ?? '';
-    const ip = raw === '::1' ? '127.0.0.1' : raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+    const ip = getClientIp(req);
     const record = await clockOutService(req.user!.id, ip);
     res.json(record);
   } catch (err) {

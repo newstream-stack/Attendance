@@ -11,6 +11,8 @@ export interface CreateUserData {
   position?: string;
   hire_date: string;
   manager_id?: string | null;
+  track_attendance?: boolean;
+  is_special_dispatch?: boolean;
 }
 
 export interface UpdateUserData {
@@ -43,6 +45,13 @@ export async function findUserByEmployeeId(employeeId: string): Promise<User | u
 export async function findUserById(id: string): Promise<User | undefined> {
   return db<User>('users')
     .where({ id, is_active: true })
+    .whereNull('deleted_at')
+    .first();
+}
+
+export async function findUserByIdIncludeInactive(id: string): Promise<User | undefined> {
+  return db<User>('users')
+    .where({ id })
     .whereNull('deleted_at')
     .first();
 }
@@ -91,6 +100,8 @@ export async function createUser(data: CreateUserData): Promise<User> {
       position: data.position ?? null,
       hire_date: data.hire_date,
       manager_id: data.manager_id ?? null,
+      track_attendance: data.track_attendance ?? true,
+      is_special_dispatch: data.is_special_dispatch ?? false,
       must_change_password: true,
     })
     .returning('*');

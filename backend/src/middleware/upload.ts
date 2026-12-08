@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { AppError } from './errorHandler';
 
 export const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'leave-attachments');
 
@@ -18,31 +19,44 @@ export const upload = multer({
     if (allowed.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error('只接受 JPEG、PNG、WebP 圖片或 PDF 檔案'));
+      cb(new AppError(400, '只接受 JPEG、PNG、WebP 圖片或 PDF 檔案'));
     }
   },
 });
 
-/** Compress image and save to disk. Returns the stored filename. */
+/** Validate magic bytes, compress image if applicable, and save to disk. Returns the stored filename. */
 export async function saveAttachment(file: Express.Multer.File): Promise<string> {
   const id = crypto.randomUUID();
 
   if (file.mimetype === 'application/pdf') {
+    // Verify PDF magic header (%PDF-) to prevent spoofed Content-Type uploads
+    if (file.buffer.length < 5 || file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      throw new AppError(400, '無效的 PDF 檔案格式');
+    }
     const filename = `${id}.pdf`;
-    fs.writeFileSync(path.join(UPLOAD_DIR, filename), file.buffer);
+    fs.writeFileSync(resolveAttachmentPath(filename), file.buffer);
     return filename;
   }
 
-  // 縮至最大 800×800，65% JPEG 品質，請假證明只需清楚可讀即可
+  // 縮至最大 800×800，65% JPEG 品質，sharp 解碼本身亦會驗證圖片格式
   const filename = `${id}.jpg`;
-  await sharp(file.buffer)
-    .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
-    .jpeg({ quality: 65 })
-    .toFile(path.join(UPLOAD_DIR, filename));
+  try {
+    await sharp(file.buffer)
+      .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 65 })
+      .toFile(resolveAttachmentPath(filename));
+  } catch {
+    throw new AppError(400, '無效的圖片檔案格式');
+  }
 
   return filename;
 }
 
 export function resolveAttachmentPath(filename: string): string {
-  return path.join(UPLOAD_DIR, filename);
+  const safeName = path.basename(filename);
+  const resolved = path.resolve(UPLOAD_DIR, safeName);
+  if (!resolved.startsWith(UPLOAD_DIR + path.sep)) {
+    throw new AppError(400, '無效的附件路徑');
+  }
+  return resolved;
 }

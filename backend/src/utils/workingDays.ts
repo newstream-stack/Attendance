@@ -41,7 +41,9 @@ async function getHolidaySet(startDate: Date, endDate: Date): Promise<Set<string
     .whereBetween('year', [startYear, endYear])
     .select('holiday_date');
   return new Set(rows.map((r: { holiday_date: string | Date }) =>
-    new Date(r.holiday_date).toLocaleDateString('en-CA'),
+    typeof r.holiday_date === 'string'
+      ? r.holiday_date.slice(0, 10)
+      : r.holiday_date.toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }),
   ));
 }
 

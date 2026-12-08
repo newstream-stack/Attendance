@@ -352,5 +352,6 @@ export async function openLeaveAttachment(requestId: string): Promise<void> {
     responseType: 'blob',
   })
   const url = URL.createObjectURL(data)
-  window.open(url, '_blank')
+  window.open(url, '_blank', 'noopener,noreferrer')
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }

@@ -38,9 +38,11 @@ apiClient.interceptors.response.use(
       return Promise.reject(error)
     }
 
-    // refresh endpoint 本身失敗時不重試，直接 reject
-    if (originalRequest.url?.includes('/auth/refresh')) {
-      clearAccessToken()
+    // login / refresh 本身失敗時不重試、不強制導頁，直接 reject 讓表單顯示錯誤
+    if (originalRequest.url?.includes('/auth/refresh') || originalRequest.url?.includes('/auth/login')) {
+      if (originalRequest.url?.includes('/auth/refresh')) {
+        clearAccessToken()
+      }
       return Promise.reject(error)
     }
 

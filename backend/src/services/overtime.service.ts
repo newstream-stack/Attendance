@@ -1,15 +1,19 @@
 import {
   createOvertimeRequest, findOvertimeById, listMyOvertimeRequests,
-  listPendingOvertimeForApprover, updateOvertimeStatus, createOvertimeApproval,
+  listPendingOvertimeForApprover, updateOvertimeStatus,
 } from '../repositories/overtime.repository';
 import { listLeaveTypes } from '../repositories/leaveType.repository';
-import { getBalance, upsertBalance, addBalance } from '../repositories/leaveBalance.repository';
-import { findUserById, findFirstAdmin } from '../repositories/user.repository';
+import { findUserById, findUserByIdIncludeInactive, findFirstAdmin } from '../repositories/user.repository';
 import { AppError } from '../middleware/errorHandler';
 import { db } from '../config/database';
 import { deductLunchBreak } from '../utils/workingDays';
 import { sendOvertimeApprovalRequestEmail } from '../utils/email';
 import { getSettings } from '../repositories/systemSettings.repository';
+import { UserRole } from '../types';
+
+function getTaipeiYear(d: Date | string): number {
+  return Number(new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }).slice(0, 4));
+}
 
 export async function submitOvertimeRequest(data: {
   userId: string;
@@ -72,57 +76,99 @@ export async function getPendingOvertimeForApprover(approverId: string, isAdmin:
   return listPendingOvertimeForApprover(approverId, isAdmin);
 }
 
-export async function approveOvertimeRequest(requestId: string, approverId: string, comment?: string) {
+export async function approveOvertimeRequest(
+  requestId: string,
+  approverId: string,
+  approverRole: UserRole,
+  comment?: string,
+) {
   const req = await findOvertimeById(requestId);
   if (!req) throw new AppError(404, '找不到加班申請');
   if (req.status !== 'pending') throw new AppError(400, '此申請已處理');
 
-  // If convert_to_comp: credit comp leave balance (within transaction)
+  if (approverRole !== 'admin') {
+    if (req.user_id === approverId) throw new AppError(403, '無法審核自己的加班申請');
+    const applicant = await findUserByIdIncludeInactive(req.user_id);
+    if (!applicant || applicant.manager_id !== approverId) {
+      throw new AppError(403, '無權審核非直屬員工的加班申請');
+    }
+  }
+
+  let compTypeId: string | null = null;
   if (req.convert_to_comp) {
     const compType = (await listLeaveTypes(false)).find((t) => t.code === 'comp');
     if (!compType) throw new AppError(500, '找不到補休假別');
-
-    const user = await findUserById(req.user_id);
+    const user = await findUserByIdIncludeInactive(req.user_id);
     if (!user) throw new AppError(404, '找不到員工');
+    compTypeId = compType.id;
+  }
 
-    const year = new Date(req.start_time).getFullYear();
-    await db.transaction(async (trx) => {
-      // Upsert balance row (create if not exists)
+  await db.transaction(async (trx) => {
+    // Atomic status transition prevents double-approval & double comp-leave crediting
+    const [updated] = await trx('overtime_requests')
+      .where({ id: requestId, status: 'pending' })
+      .update({ status: 'approved', updated_at: trx.fn.now() })
+      .returning('id');
+    if (!updated) throw new AppError(400, '此申請已處理');
+
+    await trx('overtime_approvals').insert({
+      overtime_request_id: requestId,
+      approver_id: approverId,
+      action: 'approved',
+      comment: comment ?? null,
+    });
+
+    if (req.convert_to_comp && compTypeId) {
+      const year = getTaipeiYear(req.start_time);
       await trx('leave_balances')
-        .insert({ user_id: req.user_id, leave_type_id: compType.id, year, allocated_mins: 0 })
+        .insert({ user_id: req.user_id, leave_type_id: compTypeId, year, allocated_mins: 0 })
         .onConflict(['user_id', 'leave_type_id', 'year'])
         .ignore();
 
       const balance = await trx('leave_balances')
-        .where({ user_id: req.user_id, leave_type_id: compType.id, year })
+        .where({ user_id: req.user_id, leave_type_id: compTypeId, year })
+        .forUpdate()
         .first();
 
       await trx('leave_balances')
         .where({ id: balance.id })
         .increment('allocated_mins', req.duration_mins);
-
-      await trx('overtime_requests')
-        .where({ id: requestId })
-        .update({ status: 'approved', updated_at: trx.fn.now() });
-
-      await trx('overtime_approvals').insert({
-        overtime_request_id: requestId, approver_id: approverId,
-        action: 'approved', comment: comment ?? null,
-      });
-    });
-  } else {
-    await updateOvertimeStatus(requestId, 'approved');
-    await createOvertimeApproval({ overtime_request_id: requestId, approver_id: approverId, action: 'approved', comment });
-  }
+    }
+  });
 }
 
-export async function rejectOvertimeRequest(requestId: string, approverId: string, comment?: string) {
+export async function rejectOvertimeRequest(
+  requestId: string,
+  approverId: string,
+  approverRole: UserRole,
+  comment?: string,
+) {
   const req = await findOvertimeById(requestId);
   if (!req) throw new AppError(404, '找不到加班申請');
   if (req.status !== 'pending') throw new AppError(400, '此申請已處理');
 
-  await updateOvertimeStatus(requestId, 'rejected');
-  await createOvertimeApproval({ overtime_request_id: requestId, approver_id: approverId, action: 'rejected', comment });
+  if (approverRole !== 'admin') {
+    if (req.user_id === approverId) throw new AppError(403, '無法審核自己的加班申請');
+    const applicant = await findUserByIdIncludeInactive(req.user_id);
+    if (!applicant || applicant.manager_id !== approverId) {
+      throw new AppError(403, '無權審核非直屬員工的加班申請');
+    }
+  }
+
+  await db.transaction(async (trx) => {
+    const [updated] = await trx('overtime_requests')
+      .where({ id: requestId, status: 'pending' })
+      .update({ status: 'rejected', updated_at: trx.fn.now() })
+      .returning('id');
+    if (!updated) throw new AppError(400, '此申請已處理');
+
+    await trx('overtime_approvals').insert({
+      overtime_request_id: requestId,
+      approver_id: approverId,
+      action: 'rejected',
+      comment: comment ?? null,
+    });
+  });
 }
 
 export async function cancelOvertimeRequest(requestId: string, userId: string) {

@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import {
   listUsers, createUser, updateUser, updatePassword, setUserActive, softDeleteUser, listManagers,
-  findUserById, UpdateUserData,
+  findUserByIdIncludeInactive, UpdateUserData,
 } from '../repositories/user.repository';
 import { sendWelcomeEmail, sendPasswordResetEmail } from '../utils/email';
 import { setResetToken } from '../repositories/user.repository';
@@ -28,6 +28,8 @@ export async function createNewUser(data: {
   position?: string;
   hire_date: string;
   manager_id?: string | null;
+  track_attendance?: boolean;
+  is_special_dispatch?: boolean;
 }) {
   const existingById = await findUserByEmployeeId(data.employee_id);
   if (existingById) throw new AppError(409, '此員工編號已被使用');
@@ -50,7 +52,7 @@ export async function createNewUser(data: {
 }
 
 export async function editUser(id: string, data: UpdateUserData) {
-  const user = await findUserById(id);
+  const user = await findUserByIdIncludeInactive(id);
   if (!user) throw new AppError(404, '使用者不存在');
 
   if (data.employee_id && data.employee_id !== user.employee_id) {
@@ -69,7 +71,7 @@ export async function editUser(id: string, data: UpdateUserData) {
 }
 
 export async function adminResetPassword(id: string) {
-  const user = await findUserById(id);
+  const user = await findUserByIdIncludeInactive(id);
   if (!user) throw new AppError(404, '使用者不存在');
 
   const newPassword = crypto.randomBytes(6).toString('hex'); // 12 chars
@@ -88,7 +90,7 @@ export async function deleteUser(id: string) {
 }
 
 export async function sendUserResetEmail(id: string): Promise<void> {
-  const user = await findUserById(id);
+  const user = await findUserByIdIncludeInactive(id);
   if (!user) throw new AppError(404, '使用者不存在');
   const token = crypto.randomBytes(32).toString('hex');
   const expires = new Date(Date.now() + 60 * 60 * 1000); // 1 小時有效
@@ -97,7 +99,7 @@ export async function sendUserResetEmail(id: string): Promise<void> {
 }
 
 export async function toggleUserActive(id: string, isActive: boolean) {
-  const user = await findUserById(id);
+  const user = await findUserByIdIncludeInactive(id);
   if (!user) throw new AppError(404, '使用者不存在');
   await setUserActive(id, isActive);
 }

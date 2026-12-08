@@ -236,8 +236,9 @@ export interface OutingRecord {
 // JWT payload
 export interface JwtPayload {
   sub: string;
-  email: string;
-  role: UserRole;
+  email?: string;
+  role?: UserRole;
+  type?: 'access' | 'refresh';
   iat?: number;
   exp?: number;
 }

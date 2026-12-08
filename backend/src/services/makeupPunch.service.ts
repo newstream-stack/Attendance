@@ -11,6 +11,7 @@ import { upsertClockIn, updateClockOut } from '../repositories/attendance.reposi
 import { findUserById, findFirstAdmin } from '../repositories/user.repository';
 import { getSettings } from '../repositories/systemSettings.repository';
 import { sendMakeupPunchApprovalRequestEmail } from '../utils/email';
+import { UserRole } from '../types';
 
 // ─── Rules ───────────────────────────────────────────────────────────────────
 
@@ -37,12 +38,16 @@ async function calcDeadline(workDate: string, deadlineDays: number): Promise<Dat
 
   let curDateStr = addDay(workDate); // start from next day
 
-  const year = new Date(workDate).getFullYear();
+  const year = Number(workDate.slice(0, 4));
   const holidays = await db('public_holidays')
     .whereBetween('year', [year, year + 1])
     .select('holiday_date')
     .then((rows: { holiday_date: string | Date }[]) =>
-      new Set(rows.map((r) => new Date(r.holiday_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' })))
+      new Set(rows.map((r) =>
+        typeof r.holiday_date === 'string'
+          ? r.holiday_date.slice(0, 10)
+          : r.holiday_date.toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }),
+      ))
     );
 
   let count = 0;
@@ -129,15 +134,36 @@ export async function listPending() {
   return listPendingRequests();
 }
 
-export async function approveRequest(id: string, adminId: string, comment?: string | null) {
+export async function approveRequest(
+  id: string,
+  reviewerId: string,
+  reviewerRole: UserRole,
+  comment?: string | null,
+) {
   const req = await findRequestById(id);
   if (!req) throw new AppError(404, '找不到補打卡申請');
   if (req.status !== 'pending') throw new AppError(400, '此申請已處理');
+  if (reviewerRole !== 'admin' && req.user_id === reviewerId) {
+    throw new AppError(403, '無法審核自己的補打卡申請');
+  }
 
-  await updateRequestStatus(id, 'approved', adminId, comment);
+  // Atomic status transition prevents concurrent double-approval
+  const [updated] = await db('makeup_punch_requests')
+    .where({ id, status: 'pending' })
+    .update({
+      status: 'approved',
+      reviewed_by: reviewerId,
+      review_comment: comment ?? null,
+      reviewed_at: db.fn.now(),
+      updated_at: db.fn.now(),
+    })
+    .returning('id');
+  if (!updated) throw new AppError(400, '此申請已處理');
 
   // Update attendance_records
-  const dateStr = typeof req.work_date === 'string' ? req.work_date : new Date(req.work_date).toLocaleDateString('en-CA');
+  const dateStr = typeof req.work_date === 'string'
+    ? req.work_date.slice(0, 10)
+    : new Date(req.work_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
   // Build full timestamp from work_date + requested_time (assume Taipei)
   const clockTime = `${dateStr}T${req.requested_time}+08:00`;
 
@@ -148,12 +174,30 @@ export async function approveRequest(id: string, adminId: string, comment?: stri
   }
 }
 
-export async function rejectRequest(id: string, adminId: string, comment?: string | null) {
+export async function rejectRequest(
+  id: string,
+  reviewerId: string,
+  reviewerRole: UserRole,
+  comment?: string | null,
+) {
   const req = await findRequestById(id);
   if (!req) throw new AppError(404, '找不到補打卡申請');
   if (req.status !== 'pending') throw new AppError(400, '此申請已處理');
+  if (reviewerRole !== 'admin' && req.user_id === reviewerId) {
+    throw new AppError(403, '無法審核自己的補打卡申請');
+  }
 
-  await updateRequestStatus(id, 'rejected', adminId, comment);
+  const [updated] = await db('makeup_punch_requests')
+    .where({ id, status: 'pending' })
+    .update({
+      status: 'rejected',
+      reviewed_by: reviewerId,
+      review_comment: comment ?? null,
+      reviewed_at: db.fn.now(),
+      updated_at: db.fn.now(),
+    })
+    .returning('id');
+  if (!updated) throw new AppError(400, '此申請已處理');
 }
 
 export async function cancelRequest(id: string, userId: string) {

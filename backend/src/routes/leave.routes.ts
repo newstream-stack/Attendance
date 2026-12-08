@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { validate } from '../middleware/validate';
 import { authMiddleware } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
-import { upload, saveAttachment, resolveAttachmentPath } from '../middleware/upload';
+import { upload, saveAttachment } from '../middleware/upload';
 import {
   getLeaveTypes, createNewLeaveType, editLeaveType,
   getMyBalances, getMyAllBalances, allocateAnnualAll, adjustLeaveBalance, setAnnualAllocatedMins,
@@ -14,7 +14,7 @@ import {
   submitLeaveRequest, getMyLeaveRequests, getPendingForApprover,
   approveLeaveRequest, rejectLeaveRequest, cancelLeaveRequest, deleteLeaveRequest,
   getPendingProxyRequests, proxyApproveLeave, proxyRejectLeave,
-  uploadLeaveAttachment, serveLeaveAttachment,
+  verifyLeaveAttachmentOwner, uploadLeaveAttachment, serveLeaveAttachment,
 } from '../services/leave.service';
 
 const router = Router();
@@ -219,14 +219,14 @@ const actionSchema = validate({ body: z.object({ comment: z.string().max(500).op
 
 router.post('/requests/:id/approve', requireRole('admin', 'manager'), actionSchema, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await approveLeaveRequest(req.params.id, req.user!.id, req.body.comment);
+    await approveLeaveRequest(req.params.id, req.user!.id, req.user!.role, req.body.comment);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
 
 router.post('/requests/:id/reject', requireRole('admin', 'manager'), actionSchema, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await rejectLeaveRequest(req.params.id, req.user!.id, req.body.comment);
+    await rejectLeaveRequest(req.params.id, req.user!.id, req.user!.role, req.body.comment);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -250,6 +250,8 @@ router.delete('/requests/:id', async (req: Request, res: Response, next: NextFun
 router.post('/requests/:id/attachment', upload.single('attachment'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     if (!req.file) return res.status(400).json({ error: '請上傳附件' });
+    // Verify ownership before writing file to disk to prevent orphan files
+    await verifyLeaveAttachmentOwner(req.params.id, req.user!.id);
     const filename = await saveAttachment(req.file);
     await uploadLeaveAttachment(req.params.id, req.user!.id, filename);
     res.json({ ok: true });
@@ -261,6 +263,7 @@ router.get('/requests/:id/attachment', async (req: Request, res: Response, next:
     const { filePath, mimeType } = await serveLeaveAttachment(req.params.id, req.user!);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: '附件不存在' });
     res.setHeader('Content-Type', mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', 'inline');
     res.sendFile(filePath);
   } catch (e) { next(e); }

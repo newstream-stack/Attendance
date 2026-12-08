@@ -1,0 +1,129 @@
+# =============================================================
+# 出缺勤管理系統 — Synology DS923+ (DSM Container Manager) 生產部署
+#
+# 設計原則（針對 2C/4T、8GB ECC RAM、共用檔案伺服器 + 未來 ERP/MySQL）：
+# 1. 單一入口：僅對外開放 1 個 port（預設 18080 → Nginx），DB 與 API 均不對外暴露
+# 2. 網路隔離：獨立 bridge network（attendance_net），避免與未來 ERP / MySQL 混用
+# 3. 資源上限：整套系統上限 960MB RAM（DB 512MB + API 384MB + Web 64MB）
+# 4. 日誌輪替：限制 json-file 大小，避免吃滿容量或造成 Btrfs 寫入放大
+# =============================================================
+
+services:
+  attendance-db:
+    image: postgres:16-alpine
+    container_name: attendance-db
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 512m
+    shm_size: 128m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-attendance}
+      POSTGRES_USER: ${POSTGRES_USER:-attendance_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      TZ: Asia/Taipei
+      PGTZ: Asia/Taipei
+    # 針對 8GB NAS 與內網人數調校 PostgreSQL 記憶體參數
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "effective_cache_size=256MB"
+      - "-c"
+      - "work_mem=4MB"
+      - "-c"
+      - "maintenance_work_mem=32MB"
+      - "-c"
+      - "wal_buffers=4MB"
+      - "-c"
+      - "checkpoint_completion_target=0.9"
+      - "-c"
+      - "max_connections=40"
+      - "-c"
+      - "log_min_duration_statement=1000"
+    volumes:
+      - ${DATA_DIR:-/volume1/docker/attendance}/postgres:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - attendance_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-attendance_user} -d ${POSTGRES_DB:-attendance}"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  attendance-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: attendance-backend
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 384m
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=256"
+      TZ: Asia/Taipei
+      PORT: 4000
+      DATABASE_URL: postgres://${POSTGRES_USER:-attendance_user}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@attendance-db:5432/${POSTGRES_DB:-attendance}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      SMTP_FROM: ${SMTP_FROM:-noreply@company.com}
+      FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL is required}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+    volumes:
+      - ${DATA_DIR:-/volume1/docker/attendance}/uploads:/app/uploads
+    networks:
+      - attendance_net
+    depends_on:
+      attendance-db:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  attendance-web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: production
+      args:
+        VITE_API_BASE_URL: /api/v1
+    container_name: attendance-web
+    restart: unless-stopped
+    cpus: "0.5"
+    mem_limit: 64m
+    environment:
+      TZ: Asia/Taipei
+    ports:
+      # 避開 DSM (5000/5001)、Web (80/443/8080)、MySQL (3306)、常見開發埠 (3000/4000/5432)
+      - "${APP_PORT:-18080}:80"
+    networks:
+      - attendance_net
+    depends_on:
+      attendance-backend:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  attendance_net:
+    name: attendance_net
+    driver: bridge

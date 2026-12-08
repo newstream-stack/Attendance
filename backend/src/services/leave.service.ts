@@ -1,12 +1,12 @@
-import path from 'path';
+import { db } from '../config/database';
 import { listLeaveTypes, findLeaveTypeById, createLeaveType, updateLeaveType } from '../repositories/leaveType.repository';
-import { getBalances, getAllBalances, getBalance, upsertBalance, deductBalance, restoreBalance, adjustBalance, listAllWithUsers, accumulateBalance, upsertAdjustedBalance, setAllocatedBalance, setStatutoryDaysOverride } from '../repositories/leaveBalance.repository';
+import { getBalances, getAllBalances, getBalance, adjustBalance, listAllWithUsers, accumulateBalance, upsertAdjustedBalance, setAllocatedBalance, setStatutoryDaysOverride } from '../repositories/leaveBalance.repository';
 import {
   createLeaveRequest, findLeaveRequestById, listMyRequests,
   listPendingForApprover, listPendingProxyRequests, updateRequestStatus, updateProxyStatus,
-  createApproval, CreateLeaveRequestData, updateAttachmentPath, deleteLeaveRequestById,
+  CreateLeaveRequestData, updateAttachmentPath, deleteLeaveRequestById,
 } from '../repositories/leaveRequest.repository';
-import { listUsers, findUserById, findFirstAdmin } from '../repositories/user.repository';
+import { listUsers, findUserById, findUserByIdIncludeInactive, findFirstAdmin } from '../repositories/user.repository';
 import { calculateWorkingMinutes } from '../utils/workingDays';
 import { calcAnnualLeaveDays, daysToMins } from '../utils/annualLeave';
 import { AppError } from '../middleware/errorHandler';
@@ -14,6 +14,10 @@ import { LeaveType, UserRole } from '../types';
 import { sendProxyRequestEmail, sendProxyRejectionEmail, sendLeaveApprovalRequestEmail } from '../utils/email';
 import { resolveAttachmentPath } from '../middleware/upload';
 import { getSettings } from '../repositories/systemSettings.repository';
+
+function getTaipeiYear(d: Date | string): number {
+  return Number(new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }).slice(0, 4));
+}
 
 // ─── Leave Types ─────────────────────────────────────────────────────────────
 
@@ -187,7 +191,7 @@ export async function submitLeaveRequest(data: {
 
   // Check balance if required
   if (leaveType.requires_balance) {
-    const year = data.startTime.getFullYear();
+    const year = getTaipeiYear(data.startTime);
     const balance = await getBalance(data.userId, data.leaveTypeId, year);
     if (!balance) throw new AppError(400, `${leaveType.name_zh}額度不足（尚未配發）`);
     const available = balance.allocated_mins + balance.carried_mins + balance.adjusted_mins - balance.used_mins;
@@ -257,30 +261,93 @@ export async function getPendingForApprover(approverId: string, isAdmin: boolean
   return listPendingForApprover(approverId, isAdmin);
 }
 
-export async function approveLeaveRequest(requestId: string, approverId: string, comment?: string) {
+export async function approveLeaveRequest(
+  requestId: string,
+  approverId: string,
+  approverRole: UserRole,
+  comment?: string,
+) {
   const req = await findLeaveRequestById(requestId);
   if (!req) throw new AppError(404, '找不到請假申請');
   if (req.status !== 'pending') throw new AppError(400, '此申請已處理');
+  if (req.proxy_status === 'pending') throw new AppError(400, '尚待代理人確認，無法審核');
 
-  await updateRequestStatus(requestId, 'approved');
-  await createApproval({ leave_request_id: requestId, approver_id: approverId, level: 1, action: 'approved', comment });
-
-  // Deduct balance if needed
-  const leaveType = await findLeaveTypeById(req.leave_type_id);
-  if (leaveType?.requires_balance) {
-    const year = new Date(req.start_time).getFullYear();
-    const balance = await getBalance(req.user_id, req.leave_type_id, year);
-    if (balance) await deductBalance(balance.id, req.duration_mins);
+  if (approverRole !== 'admin') {
+    if (req.user_id === approverId) throw new AppError(403, '無法審核自己的請假申請');
+    const applicant = await findUserByIdIncludeInactive(req.user_id);
+    if (!applicant || applicant.manager_id !== approverId) {
+      throw new AppError(403, '無權審核非直屬員工的請假申請');
+    }
   }
+
+  const leaveType = await findLeaveTypeById(req.leave_type_id);
+
+  await db.transaction(async (trx) => {
+    // Atomic status transition prevents concurrent double-approval / double-deduction
+    const [updated] = await trx('leave_requests')
+      .where({ id: requestId, status: 'pending' })
+      .update({ status: 'approved', updated_at: trx.fn.now() })
+      .returning('id');
+    if (!updated) throw new AppError(400, '此申請已處理');
+
+    await trx('leave_approvals').insert({
+      leave_request_id: requestId,
+      approver_id: approverId,
+      level: 1,
+      action: 'approved',
+      comment: comment ?? null,
+    });
+
+    // Deduct balance atomically if needed
+    if (leaveType?.requires_balance) {
+      const year = getTaipeiYear(req.start_time);
+      const balance = await trx('leave_balances')
+        .where({ user_id: req.user_id, leave_type_id: req.leave_type_id, year })
+        .forUpdate()
+        .first();
+      if (!balance) throw new AppError(400, `${leaveType.name_zh}額度不足（尚未配發）`);
+      const available = balance.allocated_mins + balance.carried_mins + balance.adjusted_mins - balance.used_mins;
+      if (available < req.duration_mins) {
+        throw new AppError(400, `${leaveType.name_zh}餘額不足（需 ${req.duration_mins / 60}h，剩 ${available / 60}h）`);
+      }
+      await trx('leave_balances').where({ id: balance.id }).increment('used_mins', req.duration_mins);
+    }
+  });
 }
 
-export async function rejectLeaveRequest(requestId: string, approverId: string, comment?: string) {
+export async function rejectLeaveRequest(
+  requestId: string,
+  approverId: string,
+  approverRole: UserRole,
+  comment?: string,
+) {
   const req = await findLeaveRequestById(requestId);
   if (!req) throw new AppError(404, '找不到請假申請');
   if (req.status !== 'pending') throw new AppError(400, '此申請已處理');
 
-  await updateRequestStatus(requestId, 'rejected');
-  await createApproval({ leave_request_id: requestId, approver_id: approverId, level: 1, action: 'rejected', comment });
+  if (approverRole !== 'admin') {
+    if (req.user_id === approverId) throw new AppError(403, '無法審核自己的請假申請');
+    const applicant = await findUserByIdIncludeInactive(req.user_id);
+    if (!applicant || applicant.manager_id !== approverId) {
+      throw new AppError(403, '無權審核非直屬員工的請假申請');
+    }
+  }
+
+  await db.transaction(async (trx) => {
+    const [updated] = await trx('leave_requests')
+      .where({ id: requestId, status: 'pending' })
+      .update({ status: 'rejected', updated_at: trx.fn.now() })
+      .returning('id');
+    if (!updated) throw new AppError(400, '此申請已處理');
+
+    await trx('leave_approvals').insert({
+      leave_request_id: requestId,
+      approver_id: approverId,
+      level: 1,
+      action: 'rejected',
+      comment: comment ?? null,
+    });
+  });
 }
 
 export async function getPendingProxyRequests(proxyId: string) {
@@ -328,25 +395,45 @@ export async function cancelLeaveRequest(requestId: string, userId: string) {
   if (req.user_id !== userId) throw new AppError(403, '無權操作');
   if (!['pending', 'approved'].includes(req.status)) throw new AppError(400, '此申請無法取消');
 
-  // Restore balance if was approved and requires_balance
-  if (req.status === 'approved') {
-    const leaveType = await findLeaveTypeById(req.leave_type_id);
-    if (leaveType?.requires_balance) {
-      const year = new Date(req.start_time).getFullYear();
-      const balance = await getBalance(req.user_id, req.leave_type_id, year);
-      if (balance) await restoreBalance(balance.id, req.duration_mins);
-    }
-  }
+  const leaveType = await findLeaveTypeById(req.leave_type_id);
 
-  await updateRequestStatus(requestId, 'cancelled');
+  await db.transaction(async (trx) => {
+    const [locked] = await trx('leave_requests')
+      .where({ id: requestId, user_id: userId })
+      .whereIn('status', ['pending', 'approved'])
+      .forUpdate()
+      .select('id', 'status');
+
+    if (!locked) throw new AppError(400, '此申請無法取消');
+
+    await trx('leave_requests')
+      .where({ id: requestId })
+      .update({ status: 'cancelled', updated_at: trx.fn.now() });
+
+    // Restore balance atomically only if previously approved
+    if (locked.status === 'approved' && leaveType?.requires_balance) {
+      const year = getTaipeiYear(req.start_time);
+      const balance = await trx('leave_balances')
+        .where({ user_id: req.user_id, leave_type_id: req.leave_type_id, year })
+        .forUpdate()
+        .first();
+      if (balance) {
+        await trx('leave_balances').where({ id: balance.id }).decrement('used_mins', req.duration_mins);
+      }
+    }
+  });
 }
 
 // ─── Attachment ───────────────────────────────────────────────────────────────
 
-export async function uploadLeaveAttachment(requestId: string, userId: string, filename: string): Promise<void> {
+export async function verifyLeaveAttachmentOwner(requestId: string, userId: string): Promise<void> {
   const req = await findLeaveRequestById(requestId);
   if (!req) throw new AppError(404, '找不到請假申請');
   if (req.user_id !== userId) throw new AppError(403, '無權操作');
+}
+
+export async function uploadLeaveAttachment(requestId: string, userId: string, filename: string): Promise<void> {
+  await verifyLeaveAttachmentOwner(requestId, userId);
   await updateAttachmentPath(requestId, filename);
 }
 
@@ -358,9 +445,16 @@ export async function serveLeaveAttachment(
   if (!req) throw new AppError(404, '找不到請假申請');
   if (!req.attachment_path) throw new AppError(404, '此申請無附件');
 
-  // Only requester, manager, or admin can view
-  if (user.role !== 'admin' && user.role !== 'manager' && req.user_id !== user.id) {
-    throw new AppError(403, '無權限查看此附件');
+  // Requester, admin, or the applicant's direct manager can view
+  if (user.role !== 'admin' && req.user_id !== user.id) {
+    if (user.role === 'manager') {
+      const applicant = await findUserByIdIncludeInactive(req.user_id);
+      if (!applicant || applicant.manager_id !== user.id) {
+        throw new AppError(403, '無權限查看此附件');
+      }
+    } else {
+      throw new AppError(403, '無權限查看此附件');
+    }
   }
 
   const filePath = resolveAttachmentPath(req.attachment_path);

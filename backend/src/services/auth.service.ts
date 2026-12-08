@@ -18,6 +18,7 @@ export async function login(email: string, password: string) {
 
   const valid = await bcrypt.compare(password, user.password_hash);
   if (!valid) throw new AppError(401, '電子郵件或密碼不正確');
+  if (!user.is_active) throw new AppError(403, '帳號已停用，請聯繫管理員');
 
   const accessToken = signAccessToken({ id: user.id, email: user.email, role: user.role });
   const refreshToken = signRefreshToken(user.id);
@@ -44,7 +45,11 @@ export async function refreshSession(token: string) {
     throw new AppError(401, 'Unauthorized');
   }
 
-  const user = await findUserById(payload.sub as string);
+  if (payload.type !== 'refresh' || !payload.sub) {
+    throw new AppError(401, 'Unauthorized');
+  }
+
+  const user = await findUserById(payload.sub);
   if (!user) throw new AppError(401, 'Unauthorized');
 
   const accessToken = signAccessToken({ id: user.id, email: user.email, role: user.role });

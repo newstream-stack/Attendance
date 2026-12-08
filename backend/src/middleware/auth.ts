@@ -26,10 +26,14 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
 
   try {
     const payload = verifyToken(token);
+    if (payload.type === 'refresh' || !payload.sub || !payload.email || !payload.role) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
     req.user = {
-      id: payload.sub as string,
-      email: payload.email as string,
-      role: payload.role as UserRole,
+      id: payload.sub,
+      email: payload.email,
+      role: payload.role,
     };
     next();
   } catch {

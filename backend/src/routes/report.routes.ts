@@ -15,7 +15,11 @@ const router = Router();
 router.use(authMiddleware, requireRole('admin', 'manager'));
 
 function csvEscape(val: unknown): string {
-  const s = val == null ? '' : String(val);
+  let s = val == null ? '' : String(val);
+  // Prevent CSV formula injection in Excel for non-numeric strings starting with =, +, -, @, tab, CR
+  if (s.length > 0 && /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) {
+    s = `'${s}`;
+  }
   if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
     return '"' + s.replace(/"/g, '""') + '"';
   }

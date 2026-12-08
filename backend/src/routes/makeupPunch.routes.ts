@@ -94,7 +94,7 @@ const commentSchema = validate({ body: z.object({ comment: z.string().max(500).n
 // POST /api/v1/makeup-punch/requests/:id/approve
 router.post('/requests/:id/approve', requireRole('admin', 'manager'), commentSchema, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await approveRequest(req.params.id, req.user!.id, req.body.comment);
+    await approveRequest(req.params.id, req.user!.id, req.user!.role, req.body.comment);
     res.json({ ok: true });
   } catch (err) {
     next(err);
@@ -104,7 +104,7 @@ router.post('/requests/:id/approve', requireRole('admin', 'manager'), commentSch
 // POST /api/v1/makeup-punch/requests/:id/reject
 router.post('/requests/:id/reject', requireRole('admin', 'manager'), commentSchema, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await rejectRequest(req.params.id, req.user!.id, req.body.comment);
+    await rejectRequest(req.params.id, req.user!.id, req.user!.role, req.body.comment);
     res.json({ ok: true });
   } catch (err) {
     next(err);

@@ -1,5 +1,17 @@
 import { db } from '../config/database';
 import { AttendanceRecord } from '../types';
+import { deductLunchBreak } from '../utils/workingDays';
+
+function toTaipeiMinutes(ts: Date | string): number {
+  const d = new Date(new Date(ts).toLocaleString('en-US', { timeZone: 'Asia/Taipei' }));
+  return d.getHours() * 60 + d.getMinutes();
+}
+
+function calcNetDurationMins(clockInTs: Date | string, clockOutTs: Date | string): number | null {
+  const diffMs = new Date(clockOutTs).getTime() - new Date(clockInTs).getTime();
+  if (diffMs <= 0) return null;
+  return deductLunchBreak(toTaipeiMinutes(clockInTs), toTaipeiMinutes(clockOutTs));
+}
 
 export async function findTodayRecord(userId: string, workDate: string): Promise<AttendanceRecord | undefined> {
   return db<AttendanceRecord>('attendance_records')
@@ -52,10 +64,9 @@ export async function upsertClockIn(userId: string, workDate: string, clockInTim
   const existing = await findTodayRecord(userId, workDate);
   if (existing) {
     const updates: Record<string, unknown> = { clock_in: clockInTime as any, updated_at: db.fn.now() };
-    // Recalculate duration if clock_out already exists
+    // Recalculate duration if clock_out already exists (with lunch break deducted)
     if (existing.clock_out) {
-      const diffMs = new Date(existing.clock_out as unknown as string).getTime() - new Date(clockInTime).getTime();
-      updates.duration_mins = diffMs > 0 ? Math.round(diffMs / 60000) : null;
+      updates.duration_mins = calcNetDurationMins(clockInTime, existing.clock_out);
       updates.status = 'completed';
     }
     const [record] = await db<AttendanceRecord>('attendance_records')
@@ -73,8 +84,7 @@ export async function upsertClockIn(userId: string, workDate: string, clockInTim
 export async function updateClockOut(userId: string, workDate: string, clockOutTime: string): Promise<AttendanceRecord | undefined> {
   const existing = await findTodayRecord(userId, workDate);
   if (existing) {
-    const diffMs = new Date(clockOutTime).getTime() - new Date(existing.clock_in).getTime();
-    const durationMins = diffMs > 0 ? Math.round(diffMs / 60000) : null;
+    const durationMins = calcNetDurationMins(existing.clock_in, clockOutTime);
     const [record] = await db<AttendanceRecord>('attendance_records')
       .where({ id: existing.id })
       .update({ clock_out: clockOutTime as any, duration_mins: durationMins, status: 'completed', updated_at: db.fn.now() })

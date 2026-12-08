@@ -54,7 +54,7 @@ const actionSchema = validate({ body: z.object({ comment: z.string().max(500).op
 // POST /api/v1/overtime/requests/:id/approve
 router.post('/requests/:id/approve', requireRole('admin', 'manager'), actionSchema, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await approveOvertimeRequest(req.params.id, req.user!.id, req.body.comment);
+    await approveOvertimeRequest(req.params.id, req.user!.id, req.user!.role, req.body.comment);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -62,7 +62,7 @@ router.post('/requests/:id/approve', requireRole('admin', 'manager'), actionSche
 // POST /api/v1/overtime/requests/:id/reject
 router.post('/requests/:id/reject', requireRole('admin', 'manager'), actionSchema, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await rejectOvertimeRequest(req.params.id, req.user!.id, req.body.comment);
+    await rejectOvertimeRequest(req.params.id, req.user!.id, req.user!.role, req.body.comment);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });

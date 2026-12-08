@@ -1,9 +1,11 @@
 import { useCallback } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '@/store/authStore'
 import { apiClient } from '@/api/client'
 
 export function useAuth() {
   const { user, isLoading, setAuth, clearAuth } = useAuthStore()
+  const queryClient = useQueryClient()
 
   const login = useCallback(async (email: string, password: string) => {
     const { data } = await apiClient.post<{
@@ -17,17 +19,19 @@ export function useAuth() {
         mustChangePassword: boolean
       }
     }>('/auth/login', { email, password })
+    queryClient.clear()
     setAuth(data.user, data.accessToken)
     return data.user
-  }, [setAuth])
+  }, [setAuth, queryClient])
 
   const logout = useCallback(async () => {
     try {
       await apiClient.post('/auth/logout')
     } finally {
       clearAuth()
+      queryClient.clear()
     }
-  }, [clearAuth])
+  }, [clearAuth, queryClient])
 
   const changePassword = useCallback(async (oldPassword: string, newPassword: string) => {
     await apiClient.post('/auth/change-password', { oldPassword, newPassword })
