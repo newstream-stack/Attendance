@@ -6,24 +6,16 @@ import { requireRole } from '../middleware/rbac';
 import {
   clockInService, clockOutService, getTodayRecord, getMyHistory, getAllHistory,
 } from '../services/attendance.service';
+import { extractClientIp } from '../utils/clientIp';
 
 const router = Router();
 
 router.use(authMiddleware);
 
-function getClientIp(req: Request): string {
-  // Rely on Express req.ip which honors app.set('trust proxy', env.TRUST_PROXY)
-  // instead of trusting arbitrary client-supplied X-Forwarded-For headers.
-  const raw = req.ip ?? req.socket.remoteAddress ?? '';
-  if (raw === '::1') return '127.0.0.1';
-  if (raw.startsWith('::ffff:')) return raw.slice(7);
-  return raw;
-}
-
 // POST /api/v1/attendance/clock-in
 router.post('/clock-in', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const ip = getClientIp(req);
+    const ip = extractClientIp(req);
     const record = await clockInService(req.user!.id, ip);
     res.status(201).json(record);
   } catch (err) {
@@ -34,7 +26,7 @@ router.post('/clock-in', async (req: Request, res: Response, next: NextFunction)
 // POST /api/v1/attendance/clock-out
 router.post('/clock-out', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const ip = getClientIp(req);
+    const ip = extractClientIp(req);
     const record = await clockOutService(req.user!.id, ip);
     res.json(record);
   } catch (err) {

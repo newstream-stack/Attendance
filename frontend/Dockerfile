@@ -19,9 +19,13 @@ RUN npm run build
 
 # Production stage — serve SPA + reverse proxy /api via nginx
 FROM nginx:alpine AS production
+ENV NGINX_PORT=80 \
+    BACKEND_UPSTREAM=http://attendance-backend:4000 \
+    NGINX_ENVSUBST_FILTER="^(NGINX_PORT|BACKEND_UPSTREAM)$"
 COPY --from=build /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY nginx.conf /etc/nginx/templates/default.conf.template
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -qO- http://127.0.0.1/nginx-health >/dev/null 2>&1 || exit 1
+  CMD sh -c 'wget -qO- http://127.0.0.1:${NGINX_PORT:-80}/nginx-health >/dev/null 2>&1 || exit 1'
 CMD ["nginx", "-g", "daemon off;"]

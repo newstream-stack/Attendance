@@ -9,6 +9,16 @@ export interface AllowedIpRow {
   created_at: string
 }
 
+export function useMyDetectedIp() {
+  return useQuery({
+    queryKey: ['allowed-ips', 'my-ip'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<{ ip: string }>('/allowed-ips/my-ip')
+      return data.ip
+    },
+  })
+}
+
 export function useAllowedIps() {
   return useQuery({
     queryKey: ['allowed-ips'],

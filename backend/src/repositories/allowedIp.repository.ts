@@ -1,5 +1,7 @@
+import net from 'net';
 import { db } from '../config/database';
 import { AllowedIp } from '../types';
+import { normalizeIp } from '../utils/clientIp';
 
 export async function listAllowedIps(): Promise<AllowedIp[]> {
   return db<AllowedIp>('allowed_ips').orderBy('created_at', 'asc');
@@ -16,6 +18,15 @@ export async function deleteAllowedIp(id: string): Promise<void> {
   await db('allowed_ips').where({ id }).delete();
 }
 
-export async function findAllowedIpByAddress(ipAddress: string): Promise<AllowedIp | undefined> {
-  return db<AllowedIp>('allowed_ips').where({ ip_address: ipAddress }).first();
+/**
+ * Match a client IP against exact IPv4/IPv6 entries OR CIDR subnets stored in allowed_ips.ip_address (PostgreSQL INET).
+ * Uses PostgreSQL's native <<= operator (is contained within or equals) safely across IPv4/IPv6 families.
+ */
+export async function findAllowedIpByAddress(rawIp: string): Promise<AllowedIp | undefined> {
+  const ip = normalizeIp(rawIp);
+  if (net.isIP(ip) === 0) return undefined;
+
+  return db<AllowedIp>('allowed_ips')
+    .whereRaw('?::inet <<= ip_address', [ip])
+    .first();
 }

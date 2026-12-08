@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { extractClientIp } from '../utils/clientIp';
 
 interface RateLimitBucket {
   count: number;
@@ -30,7 +31,7 @@ export function createRateLimiter(options: {
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now();
-    const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown';
+    const ip = extractClientIp(req) || 'unknown';
     const key = `${options.keyPrefix}:${ip}`;
     const existing = buckets.get(key);
 

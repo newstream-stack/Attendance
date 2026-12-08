@@ -78,7 +78,11 @@ services:
       CORS_ORIGIN: ${CORS_ORIGIN:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
-      TRUST_PROXY: ${TRUST_PROXY:-1}
+      # 僅信任本機與 Docker Bridge 反代網段，防止用戶端偽造 X-Forwarded-For
+      TRUST_PROXY: ${TRUST_PROXY:-127.0.0.1,::1,172.16.0.0/12}
+    ports:
+      # 僅綁定 NAS 本機 127.0.0.1，外網與內網裝置無法繞過 Nginx 直連後端
+      - "127.0.0.1:${BACKEND_LOCAL_PORT:-14000}:4000"
     volumes:
       - ${DATA_DIR:-/volume1/docker/attendance}/uploads:/app/uploads
     networks:
@@ -96,15 +100,14 @@ services:
         VITE_API_BASE_URL: /api/v1
     container_name: attendance-web
     restart: unless-stopped
+    # 使用 host 網路模式繞開 Synology Docker userland-proxy NAT，確保 Nginx 取得員工手機真實 IP（而非 172.19.0.1）
+    network_mode: host
     cpu_shares: 256
     mem_limit: 64m
     environment:
       TZ: Asia/Taipei
-    ports:
-      # 避開 DSM (5000/5001)、Web (80/443/8080)、MySQL (3306)、常見開發埠 (3000/4000/5432)
-      - "${APP_PORT:-18080}:80"
-    networks:
-      - attendance_net
+      NGINX_PORT: ${APP_PORT:-18080}
+      BACKEND_UPSTREAM: http://127.0.0.1:${BACKEND_LOCAL_PORT:-14000}
     depends_on:
       attendance-backend:
         condition: service_healthy

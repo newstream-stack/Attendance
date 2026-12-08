@@ -10,13 +10,22 @@ function requireEnv(name: string): string {
   return value;
 }
 
-function parseTrustProxy(raw: string | undefined, isProd: boolean): boolean | number | string {
-  if (raw === undefined || raw === '') return isProd ? 1 : false;
-  if (raw === 'true') return true;
-  if (raw === 'false') return false;
-  const asNum = Number(raw);
-  if (!Number.isNaN(asNum)) return asNum;
-  return raw;
+function parseTrustProxy(
+  raw: string | undefined,
+  isProd: boolean,
+): boolean | number | string | string[] {
+  // Default in production: trust ONLY loopback & Docker bridge subnets (never LAN 192.168.x.x or public IPs)
+  if (raw === undefined || raw === '') {
+    return isProd ? ['127.0.0.1', '::1', '172.16.0.0/12'] : false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  if (trimmed.includes(',')) {
+    return trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  return trimmed;
 }
 
 function parseSameSite(raw: string | undefined): 'lax' | 'strict' | 'none' {
