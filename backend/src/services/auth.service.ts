@@ -89,7 +89,12 @@ export async function forgotPassword(email: string): Promise<void> {
   const token = crypto.randomBytes(32).toString('hex');
   const expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
   await setResetToken(user.id, token, expires);
-  await sendPasswordResetEmail(user.email, token);
+  try {
+    await sendPasswordResetEmail(user.email, token);
+  } catch (e) {
+    // Log internally without returning 500 so valid vs invalid accounts cannot be enumerated
+    console.error('[auth] password reset email delivery failed:', e);
+  }
 }
 
 export async function resetPassword(token: string, newPassword: string): Promise<void> {

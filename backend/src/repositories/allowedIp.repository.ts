@@ -1,7 +1,7 @@
 import net from 'net';
 import { db } from '../config/database';
 import { AllowedIp } from '../types';
-import { normalizeIp } from '../utils/clientIp';
+import { normalizeIp, normalizeIpOrCidr } from '../utils/clientIp';
 import { AppError } from '../middleware/errorHandler';
 
 export async function listAllowedIps(): Promise<AllowedIp[]> {
@@ -9,21 +9,35 @@ export async function listAllowedIps(): Promise<AllowedIp[]> {
 }
 
 export async function createAllowedIp(ipAddress: string, label: string | null, createdBy: string): Promise<AllowedIp> {
+  const normalizedTarget = normalizeIpOrCidr(ipAddress);
+
   return db.transaction(async (trx) => {
     await trx.raw("SELECT pg_advisory_xact_lock(hashtext('allowed_ips:write'))");
 
-    // Check canonical network equivalence against existing entries (e.g. 192.168.10.55/24 === 192.168.10.0/24)
-    const duplicate = await trx<AllowedIp>('allowed_ips')
-      .whereRaw('network(ip_address)::inet = network(?::inet)::inet', [ipAddress])
-      .first();
+    // Compute canonical network for target via PostgreSQL INET
+    const canonicalRes = await trx.raw<{ rows: { canonical: string }[] }>(
+      'SELECT text(network(?::inet)::inet) AS canonical',
+      [normalizedTarget],
+    );
+    const targetCanonical = canonicalRes.rows[0]?.canonical;
 
-    if (duplicate) {
-      throw new AppError(409, '此 IP 或網段已存在');
+    // Compare against all existing entries using the same cross-family normalizer
+    // so legacy IPv4-mapped IPv6 rows also deduplicate against IPv4 rows.
+    const existingRows = await trx<AllowedIp>('allowed_ips').select('ip_address');
+    for (const existing of existingRows) {
+      const normalizedExisting = normalizeIpOrCidr(existing.ip_address);
+      const existingRes = await trx.raw<{ rows: { canonical: string }[] }>(
+        'SELECT text(network(?::inet)::inet) AS canonical',
+        [normalizedExisting],
+      );
+      if (existingRes.rows[0]?.canonical === targetCanonical) {
+        throw new AppError(409, '此 IP 或網段已存在');
+      }
     }
 
     const [row] = await trx<AllowedIp>('allowed_ips')
       .insert({
-        ip_address: trx.raw('network(?::inet)::inet', [ipAddress]) as unknown as string,
+        ip_address: trx.raw('network(?::inet)::inet', [normalizedTarget]) as unknown as string,
         label,
         created_by: createdBy,
       })
@@ -38,13 +52,16 @@ export async function deleteAllowedIp(id: string): Promise<void> {
 
 /**
  * Match a client IP against exact IPv4/IPv6 entries OR CIDR subnets stored in allowed_ips.ip_address (PostgreSQL INET).
- * Uses PostgreSQL's native <<= operator (is contained within or equals) safely across IPv4/IPv6 families.
+ * Also checks ::ffff:<ipv4> for IPv4 clients so any legacy mapped-IPv6 rules in existing DBs still match consistently.
  */
 export async function findAllowedIpByAddress(rawIp: string): Promise<AllowedIp | undefined> {
   const ip = normalizeIp(rawIp);
-  if (net.isIP(ip) === 0) return undefined;
+  const version = net.isIP(ip);
+  if (version === 0) return undefined;
 
-  return db<AllowedIp>('allowed_ips')
-    .whereRaw('?::inet <<= ip_address', [ip])
-    .first();
+  const q = db<AllowedIp>('allowed_ips').whereRaw('?::inet <<= ip_address', [ip]);
+  if (version === 4) {
+    q.orWhereRaw('?::inet <<= ip_address', [`::ffff:${ip}`]);
+  }
+  return q.first();
 }

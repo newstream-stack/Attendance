@@ -107,21 +107,28 @@ export async function submitRequest(userId: string, data: {
     throw new AppError(400, '請填寫補打卡說明');
   }
 
-  // Duplicate check
-  const duplicate = await findDuplicateRequest(userId, data.work_date, data.punch_type);
-  if (duplicate) {
-    throw new AppError(409, '此日期已有相同類型的補打卡申請（待審或已核准）');
-  }
+  const req = await db.transaction(async (trx) => {
+    await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`clockin:${userId}:${data.work_date}`]);
 
-  const payload: CreateMakeupPunchData = {
-    user_id: userId,
-    work_date: data.work_date,
-    punch_type: data.punch_type,
-    requested_time: data.requested_time,
-    reason: data.reason ?? null,
-  };
+    const duplicate = await trx('makeup_punch_requests')
+      .where({ user_id: userId, work_date: data.work_date, punch_type: data.punch_type })
+      .whereIn('status', ['pending', 'approved'])
+      .first();
+    if (duplicate) {
+      throw new AppError(409, '此日期已有相同類型的補打卡申請（待審或已核准）');
+    }
 
-  const req = await createRequest(payload);
+    const [created] = await trx('makeup_punch_requests')
+      .insert({
+        user_id: userId,
+        work_date: data.work_date,
+        punch_type: data.punch_type,
+        requested_time: data.requested_time,
+        reason: data.reason ?? null,
+      })
+      .returning('*');
+    return created;
+  });
 
   // Send approval request email to manager or admin (+ CC list from settings)
   const [requester, settings] = await Promise.all([findUserById(userId), getSettings()]);
@@ -175,6 +182,15 @@ export async function approveRequest(
   // Atomic transaction sharing the same advisory lock as clock-in/clock-out
   await db.transaction(async (trx) => {
     await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`clockin:${req.user_id}:${dateStr}`]);
+
+    // Guard against legacy duplicate requests that could overwrite an already-approved punch
+    const existingApproved = await trx('makeup_punch_requests')
+      .where({ user_id: req.user_id, work_date: dateStr, punch_type: req.punch_type, status: 'approved' })
+      .whereNot({ id })
+      .first();
+    if (existingApproved) {
+      throw new AppError(409, '此日期已有相同類型已核准的補打卡紀錄');
+    }
 
     const [updated] = await trx('makeup_punch_requests')
       .where({ id, status: 'pending' })

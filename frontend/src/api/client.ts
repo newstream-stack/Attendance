@@ -1,4 +1,4 @@
-import axios, { AxiosError } from 'axios'
+import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios'
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4000/api/v1'
 
@@ -14,6 +14,11 @@ export interface RefreshResponse {
   }
 }
 
+type TrackedRequestConfig = InternalAxiosRequestConfig & {
+  _retry?: boolean
+  _sessionGen?: number
+}
+
 export const apiClient = axios.create({
   baseURL: BASE_URL,
   withCredentials: true, // send httpOnly refresh cookie
@@ -23,13 +28,37 @@ export const apiClient = axios.create({
 // In-memory token storage (never localStorage)
 let _accessToken: string | null = null
 let _sessionGen = 0
+let _isLoggingOut = false
 let _refreshPromise: Promise<RefreshResponse> | null = null
+let _refreshGen = -1
 
 export function getAccessToken() { return _accessToken }
 export function setAccessToken(token: string) { _accessToken = token }
 export function clearAccessToken() { _accessToken = null }
 export function getSessionGeneration() { return _sessionGen }
 export function bumpSessionGeneration() { _sessionGen += 1 }
+
+/** Block new refresh requests during logout and invalidate current session generation. */
+export function beginLogout() {
+  _isLoggingOut = true
+  _sessionGen += 1
+  clearAccessToken()
+}
+
+export function endLogout() {
+  _isLoggingOut = false
+}
+
+/** Wait for any in-flight refresh response (and its Set-Cookie) to settle before calling /auth/logout. */
+export async function waitForPendingRefresh(): Promise<void> {
+  if (_refreshPromise) {
+    try {
+      await _refreshPromise
+    } catch {
+      // ignore error; we only need the network response to finish before clearing cookie
+    }
+  }
+}
 
 /**
  * Check whether an axios error represents a definite auth failure (401/403)
@@ -41,66 +70,85 @@ export function isAuthInvalidError(err: unknown): boolean {
 }
 
 /**
- * Single-flight shared refresh across AppInitializer and 401 response interceptor.
- * Uses sessionGeneration so an in-flight refresh can never resurrect a logged-out session.
+ * Single-flight shared refresh scoped strictly to the same sessionGeneration.
+ * A refresh started for generation N is never shared with generation N+1 and never mutates token state after a generation bump.
  */
 export function refreshSessionToken(): Promise<RefreshResponse> {
-  if (_refreshPromise) return _refreshPromise
+  if (_isLoggingOut) {
+    return Promise.reject(new Error('Logout in progress'))
+  }
 
   const genAtStart = _sessionGen
-  _refreshPromise = axios
+  if (_refreshPromise && _refreshGen === genAtStart) {
+    return _refreshPromise
+  }
+
+  const p = axios
     .post<RefreshResponse>(`${BASE_URL}/auth/refresh`, {}, { withCredentials: true })
     .then(({ data }) => {
-      if (genAtStart === _sessionGen) {
+      if (genAtStart === _sessionGen && !_isLoggingOut) {
         setAccessToken(data.accessToken)
       }
       return data
     })
     .finally(() => {
-      _refreshPromise = null
+      if (_refreshPromise === p) {
+        _refreshPromise = null
+        _refreshGen = -1
+      }
     })
 
-  return _refreshPromise
+  _refreshPromise = p
+  _refreshGen = genAtStart
+  return p
 }
 
-// Attach access token to every request
+// Attach access token and stamp the current sessionGeneration on every outgoing request
 apiClient.interceptors.request.use((config) => {
+  const tracked = config as TrackedRequestConfig
+  tracked._sessionGen = _sessionGen
   const token = getAccessToken()
   if (token) {
-    config.headers.Authorization = `Bearer ${token}`
+    tracked.headers.Authorization = `Bearer ${token}`
   }
-  return config
+  return tracked
 })
 
 apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
-    const originalRequest = error.config as typeof error.config & { _retry?: boolean }
+    const originalRequest = error.config as TrackedRequestConfig | undefined
 
     if (!originalRequest || error.response?.status !== 401 || originalRequest._retry) {
       return Promise.reject(error)
     }
 
+    const reqGen = originalRequest._sessionGen ?? _sessionGen
+
+    // Ignore 401s belonging to a previous account/session or while logging out
+    if (reqGen !== _sessionGen || _isLoggingOut) {
+      return Promise.reject(error)
+    }
+
     // login / refresh 本身失敗時不重試、不強制導頁，直接 reject 讓表單顯示錯誤
     if (originalRequest.url?.includes('/auth/refresh') || originalRequest.url?.includes('/auth/login')) {
-      if (originalRequest.url?.includes('/auth/refresh')) {
+      if (originalRequest.url?.includes('/auth/refresh') && reqGen === _sessionGen) {
         clearAccessToken()
       }
       return Promise.reject(error)
     }
 
     originalRequest._retry = true
-    const genBefore = getSessionGeneration()
 
     try {
       const data = await refreshSessionToken()
-      if (genBefore !== getSessionGeneration()) {
+      if (reqGen !== _sessionGen || _isLoggingOut) {
         return Promise.reject(error)
       }
-      originalRequest.headers!.Authorization = `Bearer ${data.accessToken}`
+      originalRequest.headers.Authorization = `Bearer ${data.accessToken}`
       return apiClient(originalRequest)
     } catch (refreshError) {
-      if (isAuthInvalidError(refreshError)) {
+      if (reqGen === _sessionGen && !_isLoggingOut && isAuthInvalidError(refreshError)) {
         clearAccessToken()
         if (window.location.pathname !== '/login') {
           window.location.href = '/login'

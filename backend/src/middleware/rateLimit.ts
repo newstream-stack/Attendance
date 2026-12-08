@@ -32,23 +32,17 @@ export function createRateLimiter(options: {
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now();
     const ip = extractClientIp(req) || 'unknown';
-    const key = `${options.keyPrefix}:${ip}`;
-    const existing = buckets.get(key);
+    let key = `${options.keyPrefix}:${ip}`;
+    let existing = buckets.get(key);
+
+    // If map is at capacity and this is a brand-new key, route into a shared overflow bucket
+    // instead of scanning the full map or evicting active rate-limit buckets.
+    if (!existing && buckets.size >= maxEntries) {
+      key = `${options.keyPrefix}:__overflow__`;
+      existing = buckets.get(key);
+    }
 
     if (!existing || existing.resetAt <= now) {
-      if (buckets.size >= maxEntries) {
-        // Prune expired buckets first so active rate-limit entries are not evicted prematurely
-        for (const [k, b] of buckets) {
-          if (b.resetAt <= now) {
-            buckets.delete(k);
-          }
-        }
-        // Only evict oldest active bucket if still at capacity after pruning
-        if (buckets.size >= maxEntries) {
-          const firstKey = buckets.keys().next().value;
-          if (firstKey) buckets.delete(firstKey);
-        }
-      }
       buckets.set(key, { count: 1, resetAt: now + options.windowMs });
       next();
       return;

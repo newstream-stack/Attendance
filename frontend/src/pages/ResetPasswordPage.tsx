@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -20,13 +20,29 @@ const schema = z.object({
 
 type FormData = z.infer<typeof schema>
 
+function extractTokenFromLocation(searchParams: URLSearchParams): string {
+  const hash = window.location.hash.replace(/^#/, '')
+  if (hash) {
+    const hashParams = new URLSearchParams(hash)
+    const fromHash = hashParams.get('token')
+    if (fromHash) return fromHash
+  }
+  return searchParams.get('token') ?? ''
+}
+
 export default function ResetPasswordPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const { toast } = useToast()
   const [loading, setLoading] = useState(false)
+  const [token] = useState(() => extractTokenFromLocation(searchParams))
 
-  const token = searchParams.get('token') ?? ''
+  // Strip token from browser URL bar & history immediately after reading into memory
+  useEffect(() => {
+    if (window.location.hash || window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  }, [])
 
   const { register, handleSubmit, formState: { errors } } = useForm<FormData>({
     resolver: zodResolver(schema),

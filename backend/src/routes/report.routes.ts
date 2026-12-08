@@ -16,8 +16,9 @@ router.use(authMiddleware, requireRole('admin', 'manager'));
 
 function csvEscape(val: unknown): string {
   let s = val == null ? '' : String(val);
-  // Prevent CSV formula injection in Excel (including leading whitespace / CR / LF)
-  if (s.length > 0 && /^\s*[=+\-@\t\r\n]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s.trim())) {
+  // Normalize full-width / compatibility characters (e.g. ＝, ＋, －, ＠) when checking formula prefixes
+  const normalized = s.normalize('NFKC');
+  if (normalized.length > 0 && /^\s*[=+\-@\t\r\n]/.test(normalized) && !/^-?\d+(\.\d+)?$/.test(normalized.trim())) {
     s = `'${s}`;
   }
   if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {

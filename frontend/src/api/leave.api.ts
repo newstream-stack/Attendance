@@ -348,10 +348,23 @@ export function useUploadLeaveAttachment() {
 }
 
 export async function openLeaveAttachment(requestId: string): Promise<void> {
-  const { data } = await apiClient.get(`/leave/requests/${requestId}/attachment`, {
+  const response = await apiClient.get(`/leave/requests/${requestId}/attachment`, {
     responseType: 'blob',
   })
-  const url = URL.createObjectURL(data)
+  const contentType = (response.headers['content-type'] as string | undefined) ?? response.data.type ?? ''
+  const url = URL.createObjectURL(response.data)
+
+  if (contentType.includes('application/pdf')) {
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `leave-attachment-${requestId}.pdf`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    return
+  }
+
   window.open(url, '_blank', 'noopener,noreferrer')
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }

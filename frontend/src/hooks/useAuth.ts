@@ -1,7 +1,13 @@
 import { useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '@/store/authStore'
-import { apiClient, bumpSessionGeneration } from '@/api/client'
+import {
+  apiClient,
+  bumpSessionGeneration,
+  beginLogout,
+  endLogout,
+  waitForPendingRefresh,
+} from '@/api/client'
 
 export function useAuth() {
   const { user, isLoading, setAuth, clearAuth } = useAuthStore()
@@ -26,12 +32,15 @@ export function useAuth() {
   }, [setAuth, queryClient])
 
   const logout = useCallback(async () => {
-    bumpSessionGeneration()
+    beginLogout()
+    clearAuth()
+    queryClient.clear()
     try {
+      // Drain any in-flight refresh so its Set-Cookie lands before /auth/logout clears the cookie
+      await waitForPendingRefresh()
       await apiClient.post('/auth/logout')
     } finally {
-      clearAuth()
-      queryClient.clear()
+      endLogout()
     }
   }, [clearAuth, queryClient])
 

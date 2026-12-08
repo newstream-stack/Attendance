@@ -47,7 +47,7 @@ export default function LeaveApplyPage() {
   const uploadAttachment = useUploadLeaveAttachment()
   const [isHalfDay, setIsHalfDay] = useState(false)
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null)
-  const [createdRequestId, setCreatedRequestId] = useState<string | null>(null)
+  const [createdRequest, setCreatedRequest] = useState<{ id: string; hasProxy: boolean } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const proxyCandidates = colleagues.filter((c) => c.id !== user?.id)
@@ -61,9 +61,9 @@ export default function LeaveApplyPage() {
   const startDateValue = watch('start_time')
 
   const onSubmit = async (data: FormData) => {
-    let requestId = createdRequestId
+    let saved = createdRequest
     try {
-      if (!requestId) {
+      if (!saved) {
         const startISO = `${data.start_time}T09:00:00+08:00`
         const endISO = `${data.end_time}T18:00:00+08:00`
 
@@ -76,28 +76,28 @@ export default function LeaveApplyPage() {
           work_proxy_user_id: data.work_proxy_user_id ?? null,
           reason: data.reason || null,
         })
-        requestId = result.id
-        setCreatedRequestId(result.id)
+        saved = { id: result.id, hasProxy: !!data.work_proxy_user_id }
+        setCreatedRequest(saved)
       }
 
-      if (attachmentFile && requestId) {
-        await uploadAttachment.mutateAsync({ id: requestId, file: attachmentFile })
+      if (attachmentFile && saved) {
+        await uploadAttachment.mutateAsync({ id: saved.id, file: attachmentFile })
       }
 
-      setCreatedRequestId(null)
+      setCreatedRequest(null)
       toast({
         title: '請假申請已送出',
-        description: data.work_proxy_user_id ? '等待代理人確認後，再進入主管審核' : '等待主管審核',
+        description: saved.hasProxy ? '等待代理人確認後，再進入主管審核' : '等待主管審核',
       })
       navigate('/leave/history')
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: string } } })
         ?.response?.data?.error ?? '送出失敗，請再試'
-      if (requestId && attachmentFile) {
+      if (saved && attachmentFile) {
         toast({
           variant: 'destructive',
           title: '假單已建立，但附件上傳失敗',
-          description: `${msg}。請重新選擇附件後再按一次「送出申請」重試上傳，或前往假單紀錄補傳。`,
+          description: `${msg}。請重新選擇附件後按「重新上傳附件」，或直接前往假單紀錄補傳。`,
         })
       } else {
         toast({ variant: 'destructive', title: '申請失敗', description: msg })
@@ -111,13 +111,22 @@ export default function LeaveApplyPage() {
       <Card>
         <CardHeader className="pb-4"><CardTitle className="text-base">填寫請假資訊</CardTitle></CardHeader>
         <CardContent>
+          {createdRequest && (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900">
+              <p className="font-medium">假單已建立，尚待補傳附件</p>
+              <p className="text-xs text-amber-800 mt-1">
+                假單內容已鎖定無法修改。請重新選擇檔案後點「重新上傳附件」，或直接前往假單紀錄。
+              </p>
+            </div>
+          )}
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+            <fieldset disabled={!!createdRequest} className="space-y-4 disabled:opacity-75">
             <FormField label="假別" error={errors.leave_type_id} required>
               <Controller
                 name="leave_type_id"
                 control={control}
                 render={({ field }) => (
-                  <Select onValueChange={field.onChange} value={field.value}>
+                  <Select onValueChange={field.onChange} value={field.value} disabled={!!createdRequest}>
                     <SelectTrigger><SelectValue placeholder="選擇假別" /></SelectTrigger>
                     <SelectContent>
                       {leaveTypes.map((t) => (
@@ -155,6 +164,7 @@ export default function LeaveApplyPage() {
             <label className="flex items-center gap-2.5 py-1 cursor-pointer select-none">
               <Checkbox
                 checked={isHalfDay}
+                disabled={!!createdRequest}
                 onCheckedChange={(v) => {
                   const checked = !!v
                   setIsHalfDay(checked)
@@ -176,7 +186,7 @@ export default function LeaveApplyPage() {
                   name="half_day_period"
                   control={control}
                   render={({ field }) => (
-                    <Select onValueChange={field.onChange} value={field.value ?? ''}>
+                    <Select onValueChange={field.onChange} value={field.value ?? ''} disabled={!!createdRequest}>
                       <SelectTrigger><SelectValue placeholder="選擇時段" /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="am">上午（09:00–13:00）</SelectItem>
@@ -196,6 +206,7 @@ export default function LeaveApplyPage() {
                   <Select
                     onValueChange={(v) => field.onChange(v === 'none' ? null : v)}
                     value={field.value ?? 'none'}
+                    disabled={!!createdRequest}
                   >
                     <SelectTrigger><SelectValue placeholder="選填，選擇代理人" /></SelectTrigger>
                     <SelectContent>
@@ -212,6 +223,7 @@ export default function LeaveApplyPage() {
             <FormField label="原因" error={errors.reason}>
               <Textarea placeholder="選填" rows={3} {...register('reason')} />
             </FormField>
+            </fieldset>
 
             {selectedTypeId && (
               <FormField label="請假證明（選填，可送出後再補上傳）">
@@ -258,15 +270,25 @@ export default function LeaveApplyPage() {
             )}
 
             <div className="flex flex-col-reverse sm:flex-row gap-2 pt-2">
-              <Button type="button" variant="outline" className="w-full sm:w-auto h-11 sm:h-10" onClick={() => navigate(-1)}>
-                取消
-              </Button>
+              {createdRequest ? (
+                <Button type="button" variant="outline" className="w-full sm:w-auto h-11 sm:h-10" onClick={() => navigate('/leave/history')}>
+                  前往假單紀錄
+                </Button>
+              ) : (
+                <Button type="button" variant="outline" className="w-full sm:w-auto h-11 sm:h-10" onClick={() => navigate(-1)}>
+                  取消
+                </Button>
+              )}
               <Button
                 type="submit"
                 className="w-full sm:w-auto h-11 sm:h-10"
-                disabled={submitLeave.isPending || uploadAttachment.isPending}
+                disabled={submitLeave.isPending || uploadAttachment.isPending || (!!createdRequest && !attachmentFile)}
               >
-                {submitLeave.isPending || uploadAttachment.isPending ? '送出中...' : '送出申請'}
+                {submitLeave.isPending || uploadAttachment.isPending
+                  ? '處理中...'
+                  : createdRequest
+                    ? '重新上傳附件'
+                    : '送出申請'}
               </Button>
             </div>
           </form>

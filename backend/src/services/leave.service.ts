@@ -302,12 +302,20 @@ export async function approveLeaveRequest(
   const leaveType = await findLeaveTypeById(req.leave_type_id);
 
   await db.transaction(async (trx) => {
-    // Atomic status transition prevents concurrent double-approval / double-deduction
-    const [updated] = await trx('leave_requests')
-      .where({ id: requestId, status: 'pending' })
-      .update({ status: 'approved', updated_at: trx.fn.now() })
-      .returning('id');
-    if (!updated) throw new AppError(400, '此申請已處理');
+    // Lock row before checking attachment & transitioning status atomically
+    const locked = await trx('leave_requests')
+      .where({ id: requestId })
+      .forUpdate()
+      .first();
+    if (!locked || locked.status !== 'pending') throw new AppError(400, '此申請已處理');
+    if (locked.proxy_status === 'pending') throw new AppError(400, '尚待代理人確認，無法審核');
+    if (leaveType?.requires_attachment && !locked.attachment_path) {
+      throw new AppError(400, '此假別須檢附請假證明後方可核准');
+    }
+
+    await trx('leave_requests')
+      .where({ id: requestId })
+      .update({ status: 'approved', updated_at: trx.fn.now() });
 
     await trx('leave_approvals').insert({
       leave_request_id: requestId,
@@ -509,6 +517,9 @@ export async function verifyLeaveAttachmentOwner(requestId: string, userId: stri
   if (!['pending', 'approved'].includes(req.status)) {
     throw new AppError(400, '此狀態的請假申請無法上傳附件');
   }
+  if (req.status === 'approved' && req.attachment_path) {
+    throw new AppError(400, '已核准的申請已有附件，無法直接覆蓋');
+  }
 }
 
 export async function uploadLeaveAttachment(requestId: string, userId: string, filename: string): Promise<void> {
@@ -521,6 +532,9 @@ export async function uploadLeaveAttachment(requestId: string, userId: string, f
     if (req.user_id !== userId) throw new AppError(403, '無權操作');
     if (!['pending', 'approved'].includes(req.status)) {
       throw new AppError(400, '此狀態的請假申請無法上傳附件');
+    }
+    if (req.status === 'approved' && req.attachment_path) {
+      throw new AppError(400, '已核准的申請已有附件，無法直接覆蓋');
     }
 
     await trx('leave_requests')

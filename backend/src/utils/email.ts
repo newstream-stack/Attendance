@@ -159,7 +159,8 @@ export async function sendMakeupPunchApprovalRequestEmail(
 }
 
 export async function sendPasswordResetEmail(to: string, token: string): Promise<void> {
-  const resetUrl = `${env.FRONTEND_URL}/reset-password?token=${encodeURIComponent(token)}`;
+  // Put reset token in URL fragment so it is never sent to server/proxy access logs or Referer headers
+  const resetUrl = `${env.FRONTEND_URL}/reset-password#token=${encodeURIComponent(token)}`;
 
   await sendEmail({
     to,

@@ -29,7 +29,15 @@ export const upload = multer({
   },
 });
 
-/** Validate magic bytes, compress image if applicable, and save to disk. Returns the stored filename. */
+function unlinkQuietly(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+/** Validate magic bytes, compress image if applicable, and save atomically via temp file + rename. */
 export async function saveAttachment(file: Express.Multer.File): Promise<string> {
   const id = crypto.randomUUID();
 
@@ -39,18 +47,30 @@ export async function saveAttachment(file: Express.Multer.File): Promise<string>
       throw new AppError(400, '無效的 PDF 檔案格式');
     }
     const filename = `${id}.pdf`;
-    fs.writeFileSync(resolveAttachmentPath(filename), file.buffer);
+    const finalPath = resolveAttachmentPath(filename);
+    const tmpPath = `${finalPath}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, file.buffer);
+      fs.renameSync(tmpPath, finalPath);
+    } catch {
+      unlinkQuietly(tmpPath);
+      throw new AppError(500, '附件儲存失敗');
+    }
     return filename;
   }
 
   // 縮至最大 800×800，65% JPEG 品質，限制最大像素數防解碼記憶體炸彈
   const filename = `${id}.jpg`;
+  const finalPath = resolveAttachmentPath(filename);
+  const tmpPath = `${finalPath}.tmp`;
   try {
     await sharp(file.buffer, { limitInputPixels: 25_000_000 })
       .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 65 })
-      .toFile(resolveAttachmentPath(filename));
+      .toFile(tmpPath);
+    fs.renameSync(tmpPath, finalPath);
   } catch {
+    unlinkQuietly(tmpPath);
     throw new AppError(400, '無效的圖片檔案格式');
   }
 

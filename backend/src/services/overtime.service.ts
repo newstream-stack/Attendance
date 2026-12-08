@@ -45,9 +45,9 @@ export async function submitOvertimeRequest(data: {
   if (durationMins < 30) throw new AppError(400, '加班時間至少 30 分鐘（扣除午休後）');
 
   const req = await db.transaction(async (trx) => {
-    await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`overtime:${data.userId}:${data.workDate}`]);
+    await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`overtime:${data.userId}`]);
     const overlapping = await trx('overtime_requests')
-      .where({ user_id: data.userId, work_date: data.workDate })
+      .where({ user_id: data.userId })
       .whereIn('status', ['pending', 'approved'])
       .where('start_time', '<', data.endTime)
       .where('end_time', '>', data.startTime)

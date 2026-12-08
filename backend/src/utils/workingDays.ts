@@ -54,15 +54,13 @@ function isWeekend(dateStr: string): boolean {
 
 /**
  * Calculate working minutes between start and end in Taipei timezone.
- * @param halfDay - if true, result is exactly MINS_HALF_DAY
+ * @param halfDay - if true, returns MINS_HALF_DAY only when the date is a working day (non-weekend, non-holiday)
  */
 export async function calculateWorkingMinutes(
   startTime: Date,
   endTime: Date,
   halfDay = false,
 ): Promise<number> {
-  if (halfDay) return MINS_HALF_DAY;
-
   // Convert to Taipei date
   const toTaipei = (d: Date) =>
     new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Taipei' }));
@@ -74,5 +72,6 @@ export async function calculateWorkingMinutes(
   const dates = dateRange(startTaipei, endTaipei);
 
   const workingDays = dates.filter((d) => !isWeekend(d) && !holidays.has(d)).length;
-  return workingDays * MINS_PER_DAY;
+  if (workingDays === 0) return 0;
+  return halfDay ? MINS_HALF_DAY : workingDays * MINS_PER_DAY;
 }

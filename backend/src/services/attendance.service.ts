@@ -131,8 +131,7 @@ export async function clockOutService(userId: string, ipAddress: string) {
   const allowed = await findAllowedIpByAddress(ipAddress);
   if (!allowed) throw new AppError(403, `此 IP（${ipAddress}）不允許打卡`);
 
-  const now = new Date();
-  const workDate = getTaipeiDateString(now);
+  const workDate = getTaipeiDateString();
 
   return db.transaction(async (trx) => {
     await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`clockin:${userId}:${workDate}`]);
@@ -140,6 +139,11 @@ export async function clockOutService(userId: string, ipAddress: string) {
 
     if (!record) throw new AppError(404, '找不到今日打卡紀錄');
     if (record.status === 'completed') throw new AppError(409, '今日已打卡下班');
+
+    const now = new Date();
+    if (now.getTime() < new Date(record.clock_in).getTime()) {
+      throw new AppError(409, '下班時間不得早於上班時間');
+    }
 
     const startMins = toTaipeiMinutes(record.clock_in);
     const endMins = toTaipeiMinutes(now);
@@ -151,6 +155,7 @@ export async function clockOutService(userId: string, ipAddress: string) {
         clock_out: now,
         duration_mins: durationMins,
         status: 'completed',
+        updated_at: trx.fn.now(),
       })
       .returning('*');
 

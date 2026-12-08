@@ -63,6 +63,7 @@ export async function listPendingProxyRequests(proxyUserId: string): Promise<(Le
     .join('leave_types as lt', 'lr.leave_type_id', 'lt.id')
     .join('users as u', 'lr.user_id', 'u.id')
     .where('lr.work_proxy_user_id', proxyUserId)
+    .where('lr.status', 'pending')
     .where('lr.proxy_status', 'pending')
     .select('lr.*', 'lt.name_zh as leave_type_name', 'u.full_name as applicant_name', 'u.employee_id')
     .orderBy('lr.submitted_at', 'asc');
