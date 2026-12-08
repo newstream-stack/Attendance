@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Checkbox } from '@/components/ui/checkbox'
 import { FormField } from '@/components/shared/FormField'
 import { DataTable, Column } from '@/components/shared/DataTable'
@@ -20,6 +21,9 @@ const schema = z.object({
   end_time: z.string().min(1, '請輸入結束時間'),
   reason: z.string().max(500).optional(),
   convert_to_comp: z.boolean().default(false),
+}).refine((d) => d.end_time > d.start_time, {
+  message: '結束時間須晚於開始時間',
+  path: ['end_time'],
 })
 
 type FormData = z.infer<typeof schema>
@@ -77,8 +81,8 @@ export default function OvertimeApplyPage() {
 
   const columns: Column<OvertimeRequest>[] = [
     { key: 'work_date', header: '加班日期', sortable: true, render: (r) => new Date(r.work_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }) },
-    { key: 'start_time', header: '開始', render: (r) => new Date(r.start_time).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) },
-    { key: 'end_time', header: '結束', render: (r) => new Date(r.end_time).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) },
+    { key: 'start_time', header: '開始', render: (r) => new Date(r.start_time).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' }) },
+    { key: 'end_time', header: '結束', render: (r) => new Date(r.end_time).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' }) },
     { key: 'duration_mins', header: '時數', render: (r) => fmtMins(r.duration_mins) },
     { key: 'convert_to_comp', header: '轉補休', render: (r) => r.convert_to_comp ? '是' : '否' },
     { key: 'status', header: '狀態', render: (r) => <StatusBadge status={r.status} /> },
@@ -110,13 +114,9 @@ export default function OvertimeApplyPage() {
               </FormField>
             </div>
             <FormField label="原因" error={errors.reason}>
-              <textarea
-                className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring min-h-[70px] resize-none"
-                placeholder="選填"
-                {...register('reason')}
-              />
+              <Textarea placeholder="選填" rows={3} {...register('reason')} />
             </FormField>
-            <label className="flex items-center gap-2 cursor-pointer">
+            <label className="flex items-center gap-2.5 py-1 cursor-pointer select-none">
               <Checkbox
                 checked={convertToComp}
                 onCheckedChange={(v) => {
@@ -124,11 +124,11 @@ export default function OvertimeApplyPage() {
                   setValue('convert_to_comp', !!v)
                 }}
               />
-              <span className="text-sm">核准後轉補休假（自動加入補休餘額）</span>
+              <span className="text-sm text-slate-700">核准後轉補休假（自動加入補休餘額）</span>
             </label>
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Button type="button" variant="outline" onClick={() => navigate(-1)}>取消</Button>
-              <Button type="submit" disabled={submitRequest.isPending}>
+            <div className="flex flex-col-reverse sm:flex-row gap-2 pt-1">
+              <Button type="button" variant="outline" className="w-full sm:w-auto h-11 sm:h-10" onClick={() => navigate(-1)}>取消</Button>
+              <Button type="submit" className="w-full sm:w-auto h-11 sm:h-10" disabled={submitRequest.isPending}>
                 {submitRequest.isPending ? '送出中...' : '送出申請'}
               </Button>
             </div>
@@ -149,7 +149,7 @@ export default function OvertimeApplyPage() {
         open={!!cancelTarget}
         onOpenChange={(o) => !o && setCancelTarget(null)}
         title="取消加班申請"
-        description={`確定要取消 ${cancelTarget?.work_date ?? ''} 的加班申請？`}
+        description={`確定要取消 ${cancelTarget ? new Date(cancelTarget.work_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }) : ''} 的加班申請？`}
         confirmLabel="確定取消"
         onConfirm={handleCancel}
       />

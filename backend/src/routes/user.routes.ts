@@ -123,7 +123,7 @@ router.post('/:id/send-reset-email', requireRole('admin'), async (req: Request, 
 // DELETE /api/v1/users/:id
 router.delete('/:id', requireRole('admin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await deleteUser(req.params.id);
+    await deleteUser(req.params.id, req.user!.id);
     res.json({ ok: true });
   } catch (err) {
     next(err);
@@ -133,7 +133,7 @@ router.delete('/:id', requireRole('admin'), async (req: Request, res: Response, 
 // PUT /api/v1/users/:id/deactivate
 router.put('/:id/deactivate', requireRole('admin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await toggleUserActive(req.params.id, false);
+    await toggleUserActive(req.params.id, false, req.user!.id);
     res.json({ ok: true });
   } catch (err) {
     next(err);
@@ -143,7 +143,7 @@ router.put('/:id/deactivate', requireRole('admin'), async (req: Request, res: Re
 // PUT /api/v1/users/:id/reactivate
 router.put('/:id/reactivate', requireRole('admin'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await toggleUserActive(req.params.id, true);
+    await toggleUserActive(req.params.id, true, req.user!.id);
     res.json({ ok: true });
   } catch (err) {
     next(err);

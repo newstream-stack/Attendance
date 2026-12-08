@@ -83,7 +83,8 @@ export async function adminResetPassword(id: string) {
   return { password: newPassword };
 }
 
-export async function deleteUser(id: string) {
+export async function deleteUser(id: string, actorId?: string) {
+  if (actorId && id === actorId) throw new AppError(400, '無法刪除自己的帳號');
   const user = await db('users').where({ id }).whereNull('deleted_at').first();
   if (!user) throw new AppError(404, '使用者不存在');
   await softDeleteUser(id);
@@ -98,7 +99,8 @@ export async function sendUserResetEmail(id: string): Promise<void> {
   await sendPasswordResetEmail(user.email, token);
 }
 
-export async function toggleUserActive(id: string, isActive: boolean) {
+export async function toggleUserActive(id: string, isActive: boolean, actorId?: string) {
+  if (!isActive && actorId && id === actorId) throw new AppError(400, '無法停用自己的帳號');
   const user = await findUserByIdIncludeInactive(id);
   if (!user) throw new AppError(404, '使用者不存在');
   await setUserActive(id, isActive);

@@ -2,6 +2,7 @@ import { useState, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { Plus, Upload, FileText } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { StatusBadge } from '@/components/shared/StatusBadge'
 import { DataTable, Column } from '@/components/shared/DataTable'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
@@ -18,13 +19,17 @@ function fmtMins(mins: number) {
 }
 
 function currentMonthRange() {
-  const now = new Date()
+  const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Taipei' }))
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
   return {
     start: `${y}-${m}-01`,
     end: `${y}-${m}-${new Date(y, now.getMonth() + 1, 0).getDate().toString().padStart(2, '0')}`,
   }
+}
+
+function getErrMsg(err: unknown, fallback: string) {
+  return (err as { response?: { data?: { error?: string } } })?.response?.data?.error ?? fallback
 }
 
 export default function LeaveHistoryPage() {
@@ -53,8 +58,8 @@ export default function LeaveHistoryPage() {
     try {
       await cancelRequest.mutateAsync(cancelTarget.id)
       toast({ title: '已取消申請' })
-    } catch {
-      toast({ variant: 'destructive', title: '取消失敗' })
+    } catch (err: unknown) {
+      toast({ variant: 'destructive', title: '取消失敗', description: getErrMsg(err, '請稍後再試') })
     } finally {
       setCancelTarget(null)
     }
@@ -65,8 +70,8 @@ export default function LeaveHistoryPage() {
     try {
       await deleteRequest.mutateAsync(deleteTarget.id)
       toast({ title: '已刪除申請' })
-    } catch {
-      toast({ variant: 'destructive', title: '刪除失敗' })
+    } catch (err: unknown) {
+      toast({ variant: 'destructive', title: '刪除失敗', description: getErrMsg(err, '請稍後再試') })
     } finally {
       setDeleteTarget(null)
     }
@@ -78,8 +83,8 @@ export default function LeaveHistoryPage() {
     try {
       await uploadAttachment.mutateAsync({ id: uploadTargetId, file })
       toast({ title: '附件已上傳' })
-    } catch {
-      toast({ variant: 'destructive', title: '上傳失敗' })
+    } catch (err: unknown) {
+      toast({ variant: 'destructive', title: '上傳失敗', description: getErrMsg(err, '請確認檔案格式與大小') })
     } finally {
       setUploadTargetId(null)
       e.target.value = ''
@@ -101,23 +106,25 @@ export default function LeaveHistoryPage() {
     {
       key: 'actions', header: '',
       render: (r) => (
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
           {r.attachment_path ? (
-            <Button size="sm" variant="ghost" onClick={() => openLeaveAttachment(r.id)} title="查看證明">
-              <FileText className="h-4 w-4" />
+            <Button size="sm" variant="outline" onClick={() => openLeaveAttachment(r.id)}>
+              <FileText className="h-3.5 w-3.5" />
+              查看證明
             </Button>
           ) : (
-            <Button size="sm" variant="ghost" className="text-amber-600" onClick={() => triggerUpload(r.id)} title="上傳請假證明">
-              <Upload className="h-4 w-4" />
+            <Button size="sm" variant="outline" className="text-amber-700 border-amber-200 hover:bg-amber-50" onClick={() => triggerUpload(r.id)}>
+              <Upload className="h-3.5 w-3.5" />
+              補傳證明
             </Button>
           )}
           {r.status === 'pending' && (
-            <Button size="sm" variant="ghost" className="text-red-500" onClick={() => setDeleteTarget(r)}>
+            <Button size="sm" variant="ghost" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => setDeleteTarget(r)}>
               刪除
             </Button>
           )}
           {r.status === 'approved' && (
-            <Button size="sm" variant="ghost" className="text-red-500" onClick={() => setCancelTarget(r)}>
+            <Button size="sm" variant="ghost" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => setCancelTarget(r)}>
               取消
             </Button>
           )}
@@ -135,36 +142,34 @@ export default function LeaveHistoryPage() {
         className="hidden"
         onChange={handleFileSelect}
       />
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">我的請假紀錄</h1>
-        <Button asChild>
-          <Link to="/leave/apply"><Plus className="h-4 w-4 mr-1" />新增申請</Link>
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-xl sm:text-2xl font-bold text-slate-900">我的請假紀錄</h1>
+        <Button asChild size="sm" className="h-10 sm:h-9 px-3.5">
+          <Link to="/leave/apply"><Plus className="h-4 w-4" />新增申請</Link>
         </Button>
       </div>
 
-      <div className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-slate-500">開始日期</label>
-          <input
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-end gap-3 rounded-xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div className="flex flex-col gap-1 lg:w-40">
+          <label className="text-xs font-medium text-slate-500">開始日期</label>
+          <Input
             type="date"
-            className="rounded-md border border-input px-3 py-1.5 text-sm"
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
           />
         </div>
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-slate-500">結束日期</label>
-          <input
+        <div className="flex flex-col gap-1 lg:w-40">
+          <label className="text-xs font-medium text-slate-500">結束日期</label>
+          <Input
             type="date"
-            className="rounded-md border border-input px-3 py-1.5 text-sm"
             value={endDate}
             onChange={(e) => setEndDate(e.target.value)}
           />
         </div>
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-slate-500">假別</label>
+        <div className="flex flex-col gap-1 lg:w-40">
+          <label className="text-xs font-medium text-slate-500">假別</label>
           <select
-            className="rounded-md border border-input px-3 py-1.5 text-sm"
+            className="h-11 sm:h-10 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm text-slate-900 shadow-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             value={leaveTypeId}
             onChange={(e) => setLeaveTypeId(e.target.value)}
           >
@@ -176,7 +181,7 @@ export default function LeaveHistoryPage() {
         </div>
         <Button
           variant="outline"
-          size="sm"
+          className="h-11 sm:h-10 w-full sm:w-auto"
           onClick={() => {
             const r = currentMonthRange()
             setStartDate(r.start)
@@ -184,7 +189,7 @@ export default function LeaveHistoryPage() {
             setLeaveTypeId('')
           }}
         >
-          重設
+          重設為本月
         </Button>
       </div>
 

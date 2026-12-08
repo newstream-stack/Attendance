@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/shared/StatusBadge'
 import { DataTable, Column } from '@/components/shared/DataTable'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
@@ -32,8 +33,9 @@ export default function OvertimeApprovalsPage() {
         await reject.mutateAsync({ id: actionTarget.req.id, comment })
         toast({ title: '已退回' })
       }
-    } catch {
-      toast({ variant: 'destructive', title: '操作失敗' })
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error ?? '操作失敗'
+      toast({ variant: 'destructive', title: '操作失敗', description: msg })
     } finally {
       setActionTarget(null)
       setComment('')
@@ -76,7 +78,7 @@ export default function OvertimeApprovalsPage() {
           <div className="space-y-3">
             {actionTarget && (
               <div className="text-sm text-slate-600 space-y-1">
-                <p>{actionTarget.req.full_name} — {actionTarget.req.work_date}（{fmtMins(actionTarget.req.duration_mins)}）</p>
+                <p>{actionTarget.req.full_name} — {new Date(actionTarget.req.work_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' })}（{fmtMins(actionTarget.req.duration_mins)}）</p>
                 {actionTarget.req.convert_to_comp && actionTarget.type === 'approve' && (
                   <p className="text-blue-600 font-medium">核准後將自動入帳補休 {fmtMins(actionTarget.req.duration_mins)}</p>
                 )}
@@ -84,8 +86,10 @@ export default function OvertimeApprovalsPage() {
             )}
             <div>
               <label className="text-sm font-medium">備註（選填）</label>
-              <textarea
-                className="mt-1 w-full rounded-md border border-input px-3 py-2 text-sm min-h-[70px] resize-none focus:outline-none focus:ring-1 focus:ring-ring"
+              <Textarea
+                className="mt-1"
+                rows={3}
+                placeholder="可輸入審核意見..."
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
               />

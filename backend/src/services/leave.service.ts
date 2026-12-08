@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { db } from '../config/database';
 import { listLeaveTypes, findLeaveTypeById, createLeaveType, updateLeaveType } from '../repositories/leaveType.repository';
 import { getBalances, getAllBalances, getBalance, adjustBalance, listAllWithUsers, accumulateBalance, upsertAdjustedBalance, setAllocatedBalance, setStatutoryDaysOverride } from '../repositories/leaveBalance.repository';
@@ -183,6 +184,16 @@ export async function submitLeaveRequest(data: {
   halfDayPeriod?: string | null;
   reason?: string | null;
 }) {
+  if (data.endTime < data.startTime) {
+    throw new AppError(400, '結束日期不得早於開始日期');
+  }
+  if (data.workProxyUserId && data.workProxyUserId === data.userId) {
+    throw new AppError(400, '不能指定自己為代理人');
+  }
+  if (data.halfDay && !data.halfDayPeriod) {
+    throw new AppError(400, '半天假請選擇上午或下午');
+  }
+
   const leaveType = await findLeaveTypeById(data.leaveTypeId);
   if (!leaveType || !leaveType.is_active) throw new AppError(400, '無效的假別');
 
@@ -217,7 +228,8 @@ export async function submitLeaveRequest(data: {
 
   const requester = await findUserById(data.userId);
 
-  // Send email to proxy if set
+  // If a work proxy is designated, notify ONLY the proxy first;
+  // the approver (manager/admin) will be notified once the proxy approves.
   if (data.workProxyUserId) {
     const proxy = await findUserById(data.workProxyUserId);
     if (proxy && requester) {
@@ -226,10 +238,8 @@ export async function submitLeaveRequest(data: {
       sendProxyRequestEmail(proxy.email, proxy.full_name, requester.full_name, leaveType.name_zh, startStr, endStr)
         .catch((e) => console.error('[email] proxy request email failed:', e));
     }
-  }
-
-  // Send approval request email to manager or admin (+ CC list from settings)
-  if (requester) {
+  } else if (requester) {
+    // No proxy required — notify manager or admin (+ CC list from settings) immediately
     const startStr = data.startTime.toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
     const endStr = data.endTime.toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
 
@@ -360,6 +370,27 @@ export async function proxyApproveLeave(requestId: string, proxyId: string, comm
   if (req.work_proxy_user_id !== proxyId) throw new AppError(403, '您不是此申請的代理人');
   if (req.proxy_status !== 'pending') throw new AppError(400, '此申請已處理');
   await updateProxyStatus(requestId, 'approved', comment ?? null);
+
+  // Now that proxy has approved, notify manager/admin (+ CC) for approval
+  const [requester, leaveType, settings] = await Promise.all([
+    findUserByIdIncludeInactive(req.user_id),
+    findLeaveTypeById(req.leave_type_id),
+    getSettings(),
+  ]);
+  if (requester && leaveType) {
+    const approver = requester.manager_id
+      ? await findUserById(requester.manager_id)
+      : await findFirstAdmin();
+    if (approver) {
+      const startStr = new Date(req.start_time).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
+      const endStr = new Date(req.end_time).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
+      sendLeaveApprovalRequestEmail(
+        approver.email, approver.full_name, requester.full_name,
+        leaveType.name_zh, startStr, endStr, req.reason,
+        settings.notification_cc_emails,
+      ).catch((e) => console.error('[email] leave approval request email after proxy failed:', e));
+    }
+  }
 }
 
 export async function proxyRejectLeave(requestId: string, proxyId: string, comment?: string) {
@@ -381,12 +412,23 @@ export async function proxyRejectLeave(requestId: string, proxyId: string, comme
   }
 }
 
+function removeAttachmentFileQuietly(filename: string | null | undefined): void {
+  if (!filename) return;
+  try {
+    const filePath = resolveAttachmentPath(filename);
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch (e) {
+    console.error('[upload] failed to remove old attachment:', e);
+  }
+}
+
 export async function deleteLeaveRequest(requestId: string, userId: string) {
   const req = await findLeaveRequestById(requestId);
   if (!req) throw new AppError(404, '找不到請假申請');
   if (req.user_id !== userId) throw new AppError(403, '無權操作');
   if (req.status !== 'pending') throw new AppError(400, '只有待審核的申請可以刪除');
   await deleteLeaveRequestById(requestId);
+  removeAttachmentFileQuietly(req.attachment_path);
 }
 
 export async function cancelLeaveRequest(requestId: string, userId: string) {
@@ -433,8 +475,14 @@ export async function verifyLeaveAttachmentOwner(requestId: string, userId: stri
 }
 
 export async function uploadLeaveAttachment(requestId: string, userId: string, filename: string): Promise<void> {
-  await verifyLeaveAttachmentOwner(requestId, userId);
+  const req = await findLeaveRequestById(requestId);
+  if (!req) throw new AppError(404, '找不到請假申請');
+  if (req.user_id !== userId) throw new AppError(403, '無權操作');
+  const oldPath = req.attachment_path;
   await updateAttachmentPath(requestId, filename);
+  if (oldPath && oldPath !== filename) {
+    removeAttachmentFileQuietly(oldPath);
+  }
 }
 
 export async function serveLeaveAttachment(

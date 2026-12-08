@@ -147,33 +147,36 @@ export default function OutingPage() {
               <Input placeholder="選填" {...register('note')} />
             </FormField>
 
-            <Button type="submit" disabled={submit.isPending}>
+            <Button type="submit" className="w-full sm:w-auto h-11 sm:h-10" disabled={submit.isPending}>
               {submit.isPending ? '送出中…' : '送出外出單'}
             </Button>
           </form>
         </CardContent>
       </Card>
 
-      <div>
-        <div className="flex flex-wrap items-end gap-3 mb-4">
-          <h2 className="text-lg font-semibold text-slate-800 mr-2">我的外出記錄</h2>
-          <div className="flex items-center gap-2">
+      <div className="space-y-3">
+        <h2 className="text-lg font-semibold text-slate-800">我的外出記錄</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-end gap-3 rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="flex flex-col gap-1 lg:w-40">
+            <label className="text-xs font-medium text-slate-500">開始日期</label>
             <Input
               type="date"
-              className="w-36"
               value={rangeStart}
               onChange={(e) => setRangeStart(e.target.value)}
             />
-            <span className="text-slate-400">～</span>
+          </div>
+          <div className="flex flex-col gap-1 lg:w-40">
+            <label className="text-xs font-medium text-slate-500">結束日期</label>
             <Input
               type="date"
-              className="w-36"
               value={rangeEnd}
               onChange={(e) => setRangeEnd(e.target.value)}
             />
           </div>
-          <Button variant="outline" size="sm" onClick={applyRange}>查詢</Button>
-          <Button variant="ghost" size="sm" onClick={resetToWeek}>本週</Button>
+          <div className="grid grid-cols-2 sm:flex gap-2">
+            <Button className="h-11 sm:h-10" onClick={applyRange}>查詢</Button>
+            <Button variant="outline" className="h-11 sm:h-10" onClick={resetToWeek}>本週</Button>
+          </div>
         </div>
         <DataTable
           data={outings as unknown as Record<string, unknown>[]}
@@ -186,7 +189,7 @@ export default function OutingPage() {
         open={!!deleteTarget}
         onOpenChange={(o) => { if (!o) setDeleteTarget(null) }}
         title="刪除外出記錄"
-        description={`確定要刪除 ${deleteTarget?.outing_date} 至 ${deleteTarget?.destination} 的外出記錄？`}
+        description={`確定要刪除 ${deleteTarget ? new Date(deleteTarget.outing_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }) : ''} 至 ${deleteTarget?.destination ?? ''} 的外出記錄？`}
         confirmLabel="刪除"
         variant="destructive"
         onConfirm={() => {

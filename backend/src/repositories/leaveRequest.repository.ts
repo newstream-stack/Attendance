@@ -33,8 +33,8 @@ export async function listMyRequests(
     .where('lr.user_id', userId)
     .select('lr.*', 'lt.name_zh as leave_type_name', 'lt.requires_attachment as leave_type_requires_attachment')
     .orderBy('lr.start_time', 'desc');
-  if (filters?.startDate) q.where('lr.start_time', '>=', filters.startDate);
-  if (filters?.endDate) q.where('lr.start_time', '<=', filters.endDate);
+  if (filters?.startDate) q.whereRaw("(lr.start_time AT TIME ZONE 'Asia/Taipei')::date >= ?", [filters.startDate]);
+  if (filters?.endDate) q.whereRaw("(lr.start_time AT TIME ZONE 'Asia/Taipei')::date <= ?", [filters.endDate]);
   if (filters?.leaveTypeId) q.where('lr.leave_type_id', filters.leaveTypeId);
   return q;
 }

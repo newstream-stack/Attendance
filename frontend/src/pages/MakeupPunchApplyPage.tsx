@@ -87,9 +87,9 @@ export default function MakeupPunchApplyPage() {
               <Textarea placeholder="請說明補打卡原因" rows={3} {...register('reason')} />
             </FormField>
 
-            <div className="flex flex-wrap gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => navigate(-1)}>取消</Button>
-              <Button type="submit" disabled={submit.isPending}>
+            <div className="flex flex-col-reverse sm:flex-row gap-2 pt-2">
+              <Button type="button" variant="outline" className="w-full sm:w-auto h-11 sm:h-10" onClick={() => navigate(-1)}>取消</Button>
+              <Button type="submit" className="w-full sm:w-auto h-11 sm:h-10" disabled={submit.isPending}>
                 {submit.isPending ? '送出中...' : '送出申請'}
               </Button>
             </div>

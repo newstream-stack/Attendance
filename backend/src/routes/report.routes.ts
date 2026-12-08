@@ -265,8 +265,8 @@ router.get(
         const leaveQ = db('leave_requests as lr')
           .join('leave_types as lt', 'lr.leave_type_id', 'lt.id')
           .where('lr.status', 'approved')
-          .whereRaw('lr.start_time::date <= ?', [end])
-          .whereRaw('lr.end_time::date >= ?', [start])
+          .whereRaw("(lr.start_time AT TIME ZONE 'Asia/Taipei')::date <= ?", [end])
+          .whereRaw("(lr.end_time AT TIME ZONE 'Asia/Taipei')::date >= ?", [start])
           .select('lr.user_id', 'lt.name_zh as leave_type', 'lr.start_time', 'lr.end_time', 'lr.duration_mins');
         if (user_id) leaveQ.where('lr.user_id', user_id);
         const leaveRows = await leaveQ as {
@@ -362,8 +362,8 @@ router.get(
         .join('users as u', 'lr.user_id', 'u.id')
         .join('leave_types as lt', 'lr.leave_type_id', 'lt.id')
         .whereNull('u.deleted_at')
-        .whereRaw('lr.start_time::date <= ?', [end])
-        .whereRaw('lr.end_time::date >= ?', [start])
+        .whereRaw("(lr.start_time AT TIME ZONE 'Asia/Taipei')::date <= ?", [end])
+        .whereRaw("(lr.end_time AT TIME ZONE 'Asia/Taipei')::date >= ?", [start])
         .select(
           'u.full_name', 'u.department',
           'lt.name_zh as leave_type',
@@ -436,8 +436,8 @@ router.get(
           .whereNull('u.deleted_at')
           .where('u.role', '!=', 'admin')
           .where('lr.status', 'approved')
-          .whereRaw('lr.start_time::date <= ?', [end])
-          .whereRaw('lr.end_time::date >= ?', [start])
+          .whereRaw("(lr.start_time AT TIME ZONE 'Asia/Taipei')::date <= ?", [end])
+          .whereRaw("(lr.end_time AT TIME ZONE 'Asia/Taipei')::date >= ?", [start])
           .select('lr.user_id', 'lr.leave_type_id', 'lr.duration_mins'),
       ]);
 

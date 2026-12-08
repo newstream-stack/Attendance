@@ -1,15 +1,17 @@
+import { db } from '../config/database';
 import { findAllowedIpByAddress } from '../repositories/allowedIp.repository';
 import {
-  findTodayRecord, clockIn, clockOut, listRecords, listAllRecords,
+  findTodayRecord, clockOut, listRecords, listAllRecords,
 } from '../repositories/attendance.repository';
 import { getSettings } from '../repositories/systemSettings.repository';
 import { findUserById } from '../repositories/user.repository';
-import { findDispatchDateByDate } from '../repositories/dispatchDates.repository';
+import { findDispatchDateByDate, listDispatchDatesByUsers } from '../repositories/dispatchDates.repository';
 import { listSchedules } from '../repositories/dispatchSchedules.repository';
 import { findCompMorningDateByDate, listCompMorningDatesByRange } from '../repositories/compMorningDates.repository';
 import { listCompMorningSchedules } from '../repositories/compMorningSchedules.repository';
 import { deductLunchBreak } from '../utils/workingDays';
 import { AppError } from '../middleware/errorHandler';
+import { AttendanceRecord } from '../types';
 
 const COMP_MORNING_START_MINS = 13 * 60 + 30; // 13:30
 
@@ -95,7 +97,27 @@ export async function clockInService(userId: string, ipAddress: string) {
 
   const isLate = (user?.track_attendance !== false) && nowMins > startMins;
 
-  return clockIn(userId, workDate, ipAddress, isLate);
+  // Serialize concurrent mobile double-taps per (user, workDate) without schema changes
+  return db.transaction(async (trx) => {
+    await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`clockin:${userId}:${workDate}`]);
+    const dup = await trx<AttendanceRecord>('attendance_records')
+      .where({ user_id: userId, work_date: workDate })
+      .whereIn('status', ['active', 'completed'])
+      .first();
+    if (dup) throw new AppError(409, '今日已打卡上班');
+
+    const [record] = await trx<AttendanceRecord>('attendance_records')
+      .insert({
+        user_id: userId,
+        clock_in: trx.fn.now(),
+        work_date: workDate,
+        status: 'active',
+        ip_address: ipAddress,
+        is_late: isLate,
+      })
+      .returning('*');
+    return record;
+  });
 }
 
 export async function clockOutService(userId: string, ipAddress: string) {
@@ -162,13 +184,51 @@ export async function getMyHistory(userId: string, startDate: string, endDate: s
   ]);
 
   const trackAttendance = user?.track_attendance !== false;
+  const isSpecialDispatch = !!user?.is_special_dispatch;
 
-  const compMorningSet = new Set(compMorningRows.map(r => r.work_date));
+  const [dispatchDateRows, dispatchScheduleRows] = isSpecialDispatch
+    ? await Promise.all([listDispatchDatesByUsers([userId], startDate, endDate), listSchedules(userId)])
+    : [[], []];
 
-  const isCompMorningDay = (workDate: string): boolean => {
-    if (compMorningSet.has(workDate)) return true;
-    const dow = new Date(workDate + 'T00:00:00').getDay();
+  const dispatchDateMap = new Map<string, string | null>();
+  for (const d of dispatchDateRows) {
+    dispatchDateMap.set(String(d.work_date).substring(0, 10), d.clock_in_time);
+  }
+  const dispatchSchedMap = new Map<number, string>();
+  for (const s of dispatchScheduleRows) {
+    s.days_of_week.split(',').map(Number).forEach((dow: number) => {
+      dispatchSchedMap.set(dow, s.clock_in_time);
+    });
+  }
+
+  const compMorningSet = new Set(compMorningRows.map(r => String(r.work_date).substring(0, 10)));
+
+  const toDateStr = (val: unknown) =>
+    typeof val === 'string'
+      ? val.substring(0, 10)
+      : new Date(val as Date).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' });
+
+  const isCompMorningDay = (dateStr: string): boolean => {
+    if (compMorningSet.has(dateStr)) return true;
+    const dow = new Date(dateStr + 'T12:00:00Z').getUTCDay();
     return compMorningSchedules.some(s => s.days_of_week.split(',').map(Number).includes(dow));
+  };
+
+  const getDispatchStartMins = (dateStr: string): number | null => {
+    if (dispatchDateMap.has(dateStr)) {
+      const t = dispatchDateMap.get(dateStr);
+      if (t) {
+        const [dh, dm] = t.split(':').map(Number);
+        return dh * 60 + dm + settings.late_tolerance_mins;
+      }
+    }
+    const dow = new Date(dateStr + 'T12:00:00Z').getUTCDay();
+    const schedTime = dispatchSchedMap.get(dow);
+    if (schedTime) {
+      const [dh, dm] = schedTime.split(':').map(Number);
+      return dh * 60 + dm + settings.late_tolerance_mins;
+    }
+    return null;
   };
 
   const [sh, sm] = settings.work_start_time.split(':').map(Number);
@@ -177,17 +237,25 @@ export async function getMyHistory(userId: string, startDate: string, endDate: s
   const endMins = eh * 60 + em;
 
   return records.map((r) => {
-    const isComp = isCompMorningDay(r.work_date);
+    const dateStr = toDateStr(r.work_date);
+    const isComp = isCompMorningDay(dateStr);
     let late_mins: number | null = null;
     let early_leave_mins: number | null = null;
 
     if (trackAttendance) {
       const clockInMins = toTaipeiMinutes(r.clock_in);
-      const effectiveStartMins = isComp
-        ? COMP_MORNING_START_MINS + settings.late_tolerance_mins
-        : defaultStartMins;
-      const lateOffset = clockInMins - effectiveStartMins;
-      late_mins = lateOffset > 0 ? lateOffset : null;
+      let effectiveStartMins: number | null;
+      if (isComp) {
+        effectiveStartMins = COMP_MORNING_START_MINS + settings.late_tolerance_mins;
+      } else if (isSpecialDispatch) {
+        effectiveStartMins = getDispatchStartMins(dateStr);
+      } else {
+        effectiveStartMins = defaultStartMins;
+      }
+      if (effectiveStartMins !== null) {
+        const lateOffset = clockInMins - effectiveStartMins;
+        late_mins = lateOffset > 0 ? lateOffset : null;
+      }
 
       if (r.clock_out && !isComp) {
         const diff = endMins - toTaipeiMinutes(r.clock_out);

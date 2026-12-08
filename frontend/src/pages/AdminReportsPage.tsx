@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, Fragment } from 'react'
 import { Download } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -63,7 +63,7 @@ interface MonthlySummary {
 
 function fmtTime(iso: string | null) {
   if (!iso) return '—'
-  return new Date(iso).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false })
+  return new Date(iso).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' })
 }
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' })
@@ -379,20 +379,78 @@ export default function AdminReportsPage() {
             </Button>
           </div>
 
-          {/* 月報表格 */}
-          <div className="overflow-x-auto rounded-md border">
+          {/* 月報手機卡片檢視 (< md) */}
+          <div className="md:hidden space-y-3">
+            {monthlyRows.length === 0 ? (
+              <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-10 text-center text-sm text-slate-400">
+                此月份無資料
+              </div>
+            ) : (
+              monthlyRows.map((row) => {
+                const usedLeaves = row.leaves.filter((l) => l.count > 0 || l.mins > 0)
+                return (
+                  <div
+                    key={row.employee_id}
+                    className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                      <div>
+                        <div className="text-sm font-semibold text-slate-900">{row.full_name}</div>
+                        <div className="text-xs text-slate-400">{row.department ?? '未分部門'}・{row.employee_id}</div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-lg font-bold tabular-nums text-indigo-600">{row.attend_days} 天</div>
+                        <div className="text-[11px] text-slate-400">出勤天數</div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="rounded-lg bg-slate-50 px-3 py-2">
+                        <span className="text-slate-400">遲到</span>
+                        <div className={`font-semibold tabular-nums mt-0.5 ${row.late_count > 0 ? 'text-red-600' : 'text-slate-700'}`}>
+                          {row.late_count > 0 ? `${row.late_count} 次（${fmtMins(row.late_mins)}）` : '無'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 px-3 py-2">
+                        <span className="text-slate-400">早退</span>
+                        <div className={`font-semibold tabular-nums mt-0.5 ${row.early_count > 0 ? 'text-amber-600' : 'text-slate-700'}`}>
+                          {row.early_count > 0 ? `${row.early_count} 次（${fmtMins(row.early_mins)}）` : '無'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {usedLeaves.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {usedLeaves.map((l) => (
+                          <span
+                            key={l.leave_type_id}
+                            className="inline-flex items-center rounded-full bg-indigo-50 border border-indigo-200/70 px-2.5 py-0.5 text-xs font-medium text-indigo-700"
+                          >
+                            {l.leave_type} {l.count}次・{fmtMins(l.mins)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
+          </div>
+
+          {/* 月報桌面表格 (>= md) */}
+          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b">
-                  <th className="text-left px-3 py-2 whitespace-nowrap font-medium text-slate-600">姓名</th>
-                  <th className="text-left px-3 py-2 whitespace-nowrap font-medium text-slate-600">部門</th>
-                  <th className="text-right px-3 py-2 whitespace-nowrap font-medium text-slate-600">出勤天數</th>
-                  <th className="text-right px-3 py-2 whitespace-nowrap font-medium text-slate-600">遲到次數</th>
-                  <th className="text-right px-3 py-2 whitespace-nowrap font-medium text-slate-600">遲到(分鐘)</th>
-                  <th className="text-right px-3 py-2 whitespace-nowrap font-medium text-slate-600">早退次數</th>
-                  <th className="text-right px-3 py-2 whitespace-nowrap font-medium text-slate-600">早退(分鐘)</th>
+                  <th className="text-left px-3 py-2.5 whitespace-nowrap font-medium text-slate-600">姓名</th>
+                  <th className="text-left px-3 py-2.5 whitespace-nowrap font-medium text-slate-600">部門</th>
+                  <th className="text-right px-3 py-2.5 whitespace-nowrap font-medium text-slate-600">出勤天數</th>
+                  <th className="text-right px-3 py-2.5 whitespace-nowrap font-medium text-slate-600">遲到次數</th>
+                  <th className="text-right px-3 py-2.5 whitespace-nowrap font-medium text-slate-600">遲到(分鐘)</th>
+                  <th className="text-right px-3 py-2.5 whitespace-nowrap font-medium text-slate-600">早退次數</th>
+                  <th className="text-right px-3 py-2.5 whitespace-nowrap font-medium text-slate-600">早退(分鐘)</th>
                   {monthlyLeaveTypes.map((lt) => (
-                    <th key={lt.id} colSpan={2} className="text-center px-3 py-2 whitespace-nowrap font-medium text-slate-600 border-l">
+                    <th key={lt.id} colSpan={2} className="text-center px-3 py-2.5 whitespace-nowrap font-medium text-slate-600 border-l">
                       {lt.name_zh}
                     </th>
                   ))}
@@ -401,10 +459,10 @@ export default function AdminReportsPage() {
                   <tr className="bg-slate-50 border-b text-xs text-slate-500">
                     <th colSpan={7} />
                     {monthlyLeaveTypes.map((lt) => (
-                      <>
-                        <th key={`${lt.id}-count`} className="text-right px-3 py-1 border-l">次數</th>
-                        <th key={`${lt.id}-mins`} className="text-right px-3 py-1">分鐘</th>
-                      </>
+                      <Fragment key={lt.id}>
+                        <th className="text-right px-3 py-1 border-l">次數</th>
+                        <th className="text-right px-3 py-1">分鐘</th>
+                      </Fragment>
                     ))}
                   </tr>
                 )}
@@ -412,37 +470,37 @@ export default function AdminReportsPage() {
               <tbody>
                 {monthlyRows.length === 0 ? (
                   <tr>
-                    <td colSpan={8 + monthlyLeaveTypes.length * 2} className="text-center py-8 text-slate-400">
+                    <td colSpan={7 + monthlyLeaveTypes.length * 2} className="text-center py-8 text-slate-400">
                       此月份無資料
                     </td>
                   </tr>
                 ) : (
                   monthlyRows.map((row) => (
-                    <tr key={row.employee_id} className="border-b hover:bg-slate-50 transition-colors">
-                      <td className="px-3 py-2 font-medium">{row.full_name}</td>
-                      <td className="px-3 py-2 text-slate-500">{row.department ?? '—'}</td>
-                      <td className="px-3 py-2 text-right">{row.attend_days}</td>
-                      <td className="px-3 py-2 text-right">
+                    <tr key={row.employee_id} className="border-b hover:bg-indigo-50/35 transition-colors">
+                      <td className="px-3 py-2.5 font-medium">{row.full_name}</td>
+                      <td className="px-3 py-2.5 text-slate-500">{row.department ?? '—'}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{row.attend_days}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
                         {row.late_count > 0 ? <span className="text-red-600">{row.late_count}</span> : '—'}
                       </td>
-                      <td className="px-3 py-2 text-right">
+                      <td className="px-3 py-2.5 text-right tabular-nums">
                         {row.late_mins > 0 ? <span className="text-red-600">{row.late_mins}</span> : '—'}
                       </td>
-                      <td className="px-3 py-2 text-right">
+                      <td className="px-3 py-2.5 text-right tabular-nums">
                         {row.early_count > 0 ? <span className="text-amber-600">{row.early_count}</span> : '—'}
                       </td>
-                      <td className="px-3 py-2 text-right">
+                      <td className="px-3 py-2.5 text-right tabular-nums">
                         {row.early_mins > 0 ? <span className="text-amber-600">{row.early_mins}</span> : '—'}
                       </td>
                       {row.leaves.map((l) => (
-                        <>
-                          <td key={`${row.employee_id}-${l.leave_type_id}-count`} className="px-3 py-2 text-right border-l">
+                        <Fragment key={`${row.employee_id}-${l.leave_type_id}`}>
+                          <td className="px-3 py-2.5 text-right border-l tabular-nums">
                             {l.count > 0 ? l.count : '—'}
                           </td>
-                          <td key={`${row.employee_id}-${l.leave_type_id}-mins`} className="px-3 py-2 text-right">
+                          <td className="px-3 py-2.5 text-right tabular-nums">
                             {l.mins > 0 ? l.mins : '—'}
                           </td>
-                        </>
+                        </Fragment>
                       ))}
                     </tr>
                   ))

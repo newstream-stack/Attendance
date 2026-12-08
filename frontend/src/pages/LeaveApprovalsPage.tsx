@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/shared/StatusBadge'
 import { DataTable, Column } from '@/components/shared/DataTable'
 import {
@@ -37,8 +38,9 @@ export default function LeaveApprovalsPage() {
         await reject.mutateAsync({ id: actionTarget.req.id, comment })
         toast({ title: '已退回' })
       }
-    } catch {
-      toast({ variant: 'destructive', title: '操作失敗' })
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error ?? '操作失敗'
+      toast({ variant: 'destructive', title: '操作失敗', description: msg })
     } finally {
       setActionTarget(null)
       setComment('')
@@ -120,8 +122,9 @@ export default function LeaveApprovalsPage() {
             )}
             <div>
               <label className="text-sm font-medium">備註（選填）</label>
-              <textarea
-                className="mt-1 w-full rounded-md border border-input px-3 py-2 text-sm min-h-[80px] resize-none focus:outline-none focus:ring-1 focus:ring-ring"
+              <Textarea
+                className="mt-1"
+                rows={3}
                 placeholder="可輸入審核意見..."
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
