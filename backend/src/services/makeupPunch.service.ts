@@ -7,7 +7,7 @@ import {
   updateRequestStatus, findDuplicateRequest,
   CreateMakeupPunchData,
 } from '../repositories/makeupPunch.repository';
-import { upsertClockIn, updateClockOut } from '../repositories/attendance.repository';
+import { findTodayRecord, upsertClockIn, updateClockOut } from '../repositories/attendance.repository';
 import { findUserById, findFirstAdmin } from '../repositories/user.repository';
 import { getSettings } from '../repositories/systemSettings.repository';
 import { sendMakeupPunchApprovalRequestEmail } from '../utils/email';
@@ -190,6 +190,19 @@ export async function approveRequest(
       .first();
     if (existingApproved) {
       throw new AppError(409, '此日期已有相同類型已核准的補打卡紀錄');
+    }
+
+    // Validate chronological order against existing attendance record before approving
+    const existingAtt = await findTodayRecord(req.user_id, dateStr, trx);
+    const requestedTs = new Date(clockTime).getTime();
+    if (req.punch_type === 'clock_in' && existingAtt?.clock_out) {
+      if (requestedTs > new Date(existingAtt.clock_out).getTime()) {
+        throw new AppError(409, '補打卡上班時間不得晚於既有下班時間');
+      }
+    } else if (req.punch_type === 'clock_out' && existingAtt?.clock_in) {
+      if (requestedTs < new Date(existingAtt.clock_in).getTime()) {
+        throw new AppError(409, '補打卡下班時間不得早於既有上班時間');
+      }
     }
 
     const [updated] = await trx('makeup_punch_requests')

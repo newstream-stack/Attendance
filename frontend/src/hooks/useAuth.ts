@@ -4,9 +4,8 @@ import { useAuthStore } from '@/store/authStore'
 import {
   apiClient,
   bumpSessionGeneration,
-  beginLogout,
-  endLogout,
-  waitForPendingRefresh,
+  runExclusiveLogout,
+  waitForPendingLogout,
 } from '@/api/client'
 
 export function useAuth() {
@@ -14,6 +13,8 @@ export function useAuth() {
   const queryClient = useQueryClient()
 
   const login = useCallback(async (email: string, password: string) => {
+    // Ensure any in-progress logout completes before establishing a new session
+    await waitForPendingLogout()
     const { data } = await apiClient.post<{
       accessToken: string
       user: {
@@ -32,16 +33,11 @@ export function useAuth() {
   }, [setAuth, queryClient])
 
   const logout = useCallback(async () => {
-    beginLogout()
     clearAuth()
     queryClient.clear()
-    try {
-      // Drain any in-flight refresh so its Set-Cookie lands before /auth/logout clears the cookie
-      await waitForPendingRefresh()
+    await runExclusiveLogout(async () => {
       await apiClient.post('/auth/logout')
-    } finally {
-      endLogout()
-    }
+    })
   }, [clearAuth, queryClient])
 
   const changePassword = useCallback(async (oldPassword: string, newPassword: string) => {

@@ -29,8 +29,10 @@ export const apiClient = axios.create({
 let _accessToken: string | null = null
 let _sessionGen = 0
 let _isLoggingOut = false
+let _logoutPromise: Promise<void> | null = null
 let _refreshPromise: Promise<RefreshResponse> | null = null
 let _refreshGen = -1
+const _inFlightRefreshes = new Set<Promise<RefreshResponse>>()
 
 export function getAccessToken() { return _accessToken }
 export function setAccessToken(token: string) { _accessToken = token }
@@ -38,26 +40,46 @@ export function clearAccessToken() { _accessToken = null }
 export function getSessionGeneration() { return _sessionGen }
 export function bumpSessionGeneration() { _sessionGen += 1 }
 
-/** Block new refresh requests during logout and invalidate current session generation. */
-export function beginLogout() {
+/** Wait for any active logout flow (including cookie clearing) to finish before starting a login. */
+export async function waitForPendingLogout(): Promise<void> {
+  if (_logoutPromise) {
+    try {
+      await _logoutPromise
+    } catch {
+      // ignore logout network errors
+    }
+  }
+}
+
+/**
+ * Run a mutually-exclusive logout flow:
+ * 1. Block new refresh calls & bump session generation
+ * 2. Wait for ALL in-flight refreshes across every generation to settle (so no stale Set-Cookie lands later)
+ * 3. Execute the server cookie-clearing callback
+ */
+export function runExclusiveLogout(clearServerCookie: () => Promise<void>): Promise<void> {
+  if (_logoutPromise) return _logoutPromise
+
   _isLoggingOut = true
   _sessionGen += 1
   clearAccessToken()
-}
 
-export function endLogout() {
-  _isLoggingOut = false
-}
-
-/** Wait for any in-flight refresh response (and its Set-Cookie) to settle before calling /auth/logout. */
-export async function waitForPendingRefresh(): Promise<void> {
-  if (_refreshPromise) {
+  const p = (async () => {
     try {
-      await _refreshPromise
-    } catch {
-      // ignore error; we only need the network response to finish before clearing cookie
+      while (_inFlightRefreshes.size > 0) {
+        await Promise.allSettled([..._inFlightRefreshes])
+      }
+      await clearServerCookie()
+    } finally {
+      _isLoggingOut = false
+      if (_logoutPromise === p) {
+        _logoutPromise = null
+      }
     }
-  }
+  })()
+
+  _logoutPromise = p
+  return p
 }
 
 /**
@@ -92,12 +114,14 @@ export function refreshSessionToken(): Promise<RefreshResponse> {
       return data
     })
     .finally(() => {
+      _inFlightRefreshes.delete(p)
       if (_refreshPromise === p) {
         _refreshPromise = null
         _refreshGen = -1
       }
     })
 
+  _inFlightRefreshes.add(p)
   _refreshPromise = p
   _refreshGen = genAtStart
   return p

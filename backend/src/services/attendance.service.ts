@@ -141,6 +141,9 @@ export async function clockOutService(userId: string, ipAddress: string) {
     if (record.status === 'completed') throw new AppError(409, '今日已打卡下班');
 
     const now = new Date();
+    if (getTaipeiDateString(now) !== workDate) {
+      throw new AppError(409, '已跨日，請重新確認打卡狀態或使用補打卡申請');
+    }
     if (now.getTime() < new Date(record.clock_in).getTime()) {
       throw new AppError(409, '下班時間不得早於上班時間');
     }

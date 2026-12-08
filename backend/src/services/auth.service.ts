@@ -81,20 +81,25 @@ export async function changePassword(userId: string, oldPassword: string, newPas
   await updatePassword(userId, newHash);
 }
 
-export async function forgotPassword(email: string): Promise<void> {
-  const user = await findUserByEmail(email);
-  // Always return success to avoid email enumeration
-  if (!user || !user.is_active) return;
-
-  const token = crypto.randomBytes(32).toString('hex');
-  const expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-  await setResetToken(user.id, token, expires);
+async function processForgotPassword(email: string): Promise<void> {
   try {
+    const user = await findUserByEmail(email);
+    if (!user || !user.is_active) return;
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+    await setResetToken(user.id, token, expires);
     await sendPasswordResetEmail(user.email, token);
   } catch (e) {
-    // Log internally without returning 500 so valid vs invalid accounts cannot be enumerated
-    console.error('[auth] password reset email delivery failed:', e);
+    console.error('[auth] forgotPassword background task failed:', e);
   }
+}
+
+export async function forgotPassword(email: string): Promise<void> {
+  // Decouple lookup & email delivery from HTTP response timing to prevent account enumeration
+  setImmediate(() => {
+    void processForgotPassword(email);
+  });
 }
 
 export async function resetPassword(token: string, newPassword: string): Promise<void> {

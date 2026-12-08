@@ -61,7 +61,8 @@ export async function findAllowedIpByAddress(rawIp: string): Promise<AllowedIp |
 
   const q = db<AllowedIp>('allowed_ips').whereRaw('?::inet <<= ip_address', [ip]);
   if (version === 4) {
-    q.orWhereRaw('?::inet <<= ip_address', [`::ffff:${ip}`]);
+    // Only match legacy IPv4-mapped IPv6 rules strictly inside ::ffff:0:0/96 (never general IPv6 like ::/0)
+    q.orWhereRaw("(ip_address <<= '::ffff:0:0/96'::inet AND ?::inet <<= ip_address)", [`::ffff:${ip}`]);
   }
   return q.first();
 }

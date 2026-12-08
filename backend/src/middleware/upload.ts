@@ -60,18 +60,25 @@ export async function saveAttachment(file: Express.Multer.File): Promise<string>
   }
 
   // 縮至最大 800×800，65% JPEG 品質，限制最大像素數防解碼記憶體炸彈
+  let outputBuffer: Buffer;
+  try {
+    outputBuffer = await sharp(file.buffer, { limitInputPixels: 25_000_000 })
+      .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 65 })
+      .toBuffer();
+  } catch {
+    throw new AppError(400, '無效的圖片檔案格式');
+  }
+
   const filename = `${id}.jpg`;
   const finalPath = resolveAttachmentPath(filename);
   const tmpPath = `${finalPath}.tmp`;
   try {
-    await sharp(file.buffer, { limitInputPixels: 25_000_000 })
-      .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 65 })
-      .toFile(tmpPath);
+    fs.writeFileSync(tmpPath, outputBuffer);
     fs.renameSync(tmpPath, finalPath);
   } catch {
     unlinkQuietly(tmpPath);
-    throw new AppError(400, '無效的圖片檔案格式');
+    throw new AppError(500, '附件儲存失敗');
   }
 
   return filename;
