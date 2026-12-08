@@ -25,14 +25,17 @@ export const apiClient = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
+const AUTH_REQUEST_TIMEOUT_MS = 8_000
+
 // In-memory token storage (never localStorage)
 let _accessToken: string | null = null
 let _sessionGen = 0
-let _isLoggingOut = false
-let _logoutPromise: Promise<void> | null = null
+let _pendingLogouts = 0
+let _authTransitionChain: Promise<void> = Promise.resolve()
 let _refreshPromise: Promise<RefreshResponse> | null = null
 let _refreshGen = -1
 const _inFlightRefreshes = new Set<Promise<RefreshResponse>>()
+const _inFlightRefreshControllers = new Set<AbortController>()
 
 export function getAccessToken() { return _accessToken }
 export function setAccessToken(token: string) { _accessToken = token }
@@ -40,46 +43,57 @@ export function clearAccessToken() { _accessToken = null }
 export function getSessionGeneration() { return _sessionGen }
 export function bumpSessionGeneration() { _sessionGen += 1 }
 
-/** Wait for any active logout flow (including cookie clearing) to finish before starting a login. */
-export async function waitForPendingLogout(): Promise<void> {
-  if (_logoutPromise) {
-    try {
-      await _logoutPromise
-    } catch {
-      // ignore logout network errors
+/**
+ * Serialize login and logout transitions onto a single queue so they can never interleave.
+ * Login captures generation before sending and only commits if no logout bumped generation meanwhile.
+ */
+export function runExclusiveLogin<T>(
+  performLogin: () => Promise<T>,
+  commitLogin: (result: T) => void,
+): Promise<T> {
+  const run = _authTransitionChain.then(async () => {
+    const genBefore = _sessionGen
+    const result = await performLogin()
+    if (genBefore !== _sessionGen || _pendingLogouts > 0) {
+      throw new Error('登入已被登出中斷')
     }
-  }
+    bumpSessionGeneration()
+    commitLogin(result)
+    return result
+  })
+  _authTransitionChain = run.then(() => undefined, () => undefined)
+  return run
 }
 
 /**
- * Run a mutually-exclusive logout flow:
- * 1. Block new refresh calls & bump session generation
- * 2. Wait for ALL in-flight refreshes across every generation to settle (so no stale Set-Cookie lands later)
- * 3. Execute the server cookie-clearing callback
+ * Run a mutually-exclusive logout flow serialized with login:
+ * 1. Block new refresh calls, bump session generation, and abort all in-flight refresh requests immediately
+ * 2. Wait for all in-flight refreshes across every generation to settle (bounded by abort + timeout)
+ * 3. Execute the server cookie-clearing callback (propagates failure so caller can notify user)
  */
 export function runExclusiveLogout(clearServerCookie: () => Promise<void>): Promise<void> {
-  if (_logoutPromise) return _logoutPromise
-
-  _isLoggingOut = true
+  _pendingLogouts += 1
   _sessionGen += 1
   clearAccessToken()
 
-  const p = (async () => {
-    try {
+  // Abort every in-flight refresh immediately so a hung refresh can never block logout or subsequent login
+  for (const controller of _inFlightRefreshControllers) {
+    controller.abort()
+  }
+
+  const run = _authTransitionChain
+    .then(async () => {
       while (_inFlightRefreshes.size > 0) {
         await Promise.allSettled([..._inFlightRefreshes])
       }
       await clearServerCookie()
-    } finally {
-      _isLoggingOut = false
-      if (_logoutPromise === p) {
-        _logoutPromise = null
-      }
-    }
-  })()
+    })
+    .finally(() => {
+      _pendingLogouts = Math.max(0, _pendingLogouts - 1)
+    })
 
-  _logoutPromise = p
-  return p
+  _authTransitionChain = run.then(() => undefined, () => undefined)
+  return run
 }
 
 /**
@@ -93,10 +107,10 @@ export function isAuthInvalidError(err: unknown): boolean {
 
 /**
  * Single-flight shared refresh scoped strictly to the same sessionGeneration.
- * A refresh started for generation N is never shared with generation N+1 and never mutates token state after a generation bump.
+ * Uses AbortController + timeout so hung network connections cannot stall logout/login.
  */
 export function refreshSessionToken(): Promise<RefreshResponse> {
-  if (_isLoggingOut) {
+  if (_pendingLogouts > 0) {
     return Promise.reject(new Error('Logout in progress'))
   }
 
@@ -105,15 +119,24 @@ export function refreshSessionToken(): Promise<RefreshResponse> {
     return _refreshPromise
   }
 
-  const p = axios
-    .post<RefreshResponse>(`${BASE_URL}/auth/refresh`, {}, { withCredentials: true })
+  const controller = new AbortController()
+  _inFlightRefreshControllers.add(controller)
+
+  let p: Promise<RefreshResponse>
+  p = axios
+    .post<RefreshResponse>(
+      `${BASE_URL}/auth/refresh`,
+      {},
+      { withCredentials: true, timeout: AUTH_REQUEST_TIMEOUT_MS, signal: controller.signal },
+    )
     .then(({ data }) => {
-      if (genAtStart === _sessionGen && !_isLoggingOut) {
+      if (genAtStart === _sessionGen && _pendingLogouts === 0) {
         setAccessToken(data.accessToken)
       }
       return data
     })
     .finally(() => {
+      _inFlightRefreshControllers.delete(controller)
       _inFlightRefreshes.delete(p)
       if (_refreshPromise === p) {
         _refreshPromise = null
@@ -150,7 +173,7 @@ apiClient.interceptors.response.use(
     const reqGen = originalRequest._sessionGen ?? _sessionGen
 
     // Ignore 401s belonging to a previous account/session or while logging out
-    if (reqGen !== _sessionGen || _isLoggingOut) {
+    if (reqGen !== _sessionGen || _pendingLogouts > 0) {
       return Promise.reject(error)
     }
 
@@ -166,13 +189,13 @@ apiClient.interceptors.response.use(
 
     try {
       const data = await refreshSessionToken()
-      if (reqGen !== _sessionGen || _isLoggingOut) {
+      if (reqGen !== _sessionGen || _pendingLogouts > 0) {
         return Promise.reject(error)
       }
       originalRequest.headers.Authorization = `Bearer ${data.accessToken}`
       return apiClient(originalRequest)
     } catch (refreshError) {
-      if (reqGen === _sessionGen && !_isLoggingOut && isAuthInvalidError(refreshError)) {
+      if (reqGen === _sessionGen && _pendingLogouts === 0 && isAuthInvalidError(refreshError)) {
         clearAccessToken()
         if (window.location.pathname !== '/login') {
           window.location.href = '/login'

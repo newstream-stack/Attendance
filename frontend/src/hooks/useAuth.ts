@@ -1,44 +1,63 @@
 import { useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '@/store/authStore'
+import { useToast } from '@/hooks/use-toast'
 import {
   apiClient,
-  bumpSessionGeneration,
+  runExclusiveLogin,
   runExclusiveLogout,
-  waitForPendingLogout,
 } from '@/api/client'
+
+interface LoginPayload {
+  accessToken: string
+  user: {
+    id: string
+    email: string
+    fullName: string
+    role: 'admin' | 'manager' | 'employee'
+    employeeId: string
+    mustChangePassword: boolean
+  }
+}
 
 export function useAuth() {
   const { user, isLoading, setAuth, clearAuth } = useAuthStore()
   const queryClient = useQueryClient()
+  const { toast } = useToast()
 
   const login = useCallback(async (email: string, password: string) => {
-    // Ensure any in-progress logout completes before establishing a new session
-    await waitForPendingLogout()
-    const { data } = await apiClient.post<{
-      accessToken: string
-      user: {
-        id: string
-        email: string
-        fullName: string
-        role: 'admin' | 'manager' | 'employee'
-        employeeId: string
-        mustChangePassword: boolean
-      }
-    }>('/auth/login', { email, password })
-    bumpSessionGeneration()
-    queryClient.clear()
-    setAuth(data.user, data.accessToken)
+    const data = await runExclusiveLogin(
+      async () => {
+        const res = await apiClient.post<LoginPayload>(
+          '/auth/login',
+          { email, password },
+          { timeout: 10_000 },
+        )
+        return res.data
+      },
+      (res) => {
+        queryClient.clear()
+        setAuth(res.user, res.accessToken)
+      },
+    )
     return data.user
   }, [setAuth, queryClient])
 
   const logout = useCallback(async () => {
     clearAuth()
     queryClient.clear()
-    await runExclusiveLogout(async () => {
-      await apiClient.post('/auth/logout')
-    })
-  }, [clearAuth, queryClient])
+    try {
+      await runExclusiveLogout(async () => {
+        await apiClient.post('/auth/logout', {}, { timeout: 8_000 })
+      })
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: '登出連線異常',
+        description: '本地已登出，但清除伺服器登入狀態逾時，請稍後再試或重新整理確認。',
+      })
+    }
+  }, [clearAuth, queryClient, toast])
 
   const changePassword = useCallback(async (oldPassword: string, newPassword: string) => {
     await apiClient.post('/auth/change-password', { oldPassword, newPassword })
